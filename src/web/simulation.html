@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Simulation und Konfiguration</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 2rem auto; padding: 0 1rem; max-width: 75rem; }
+    .layout { display: grid; grid-template-columns: minmax(17rem, 1fr) minmax(0, 1fr); gap: 2rem; align-items: start; }
+    .phone { width: min(100%, 390px); height: 800px; max-height: 85vh; border: 2px solid #888; border-radius: 1rem; display: block; margin: auto; background: white; }
+    button, select, input { font: inherit; padding: .5rem; }
+    label { display: block; margin: .7rem 0; }
+    label span { display: inline-block; min-width: 14rem; }
+    dl { display: grid; grid-template-columns: 1fr auto; gap: .4rem; }
+    dd { margin: 0; font-weight: bold; }
+    .headers { overflow-wrap: anywhere; }
+    .headers dt { font-weight: bold; }
+    .headers dd { font-weight: normal; }
+    @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Simulation &amp; Konfiguration</h1>
+  <div class="layout">
+    <section>
+      <h2>Simulation</h2>
+      <p id="mode-label" role="status">Betriebsart wird geladen...</p>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <h3>Sensorsignale</h3>
+      <p id="sensor-message" role="status">Status wird geladen...</p>
+      <dl>
+        <dt id="sensor-pin-open">Motor-AUF-Signal (Switch4 · GPIO unbekannt)</dt><dd id="sensor-open">Nicht verfügbar</dd>
+        <dt id="sensor-pin-close">Motor-ZU-Signal (Switch3 · GPIO unbekannt)</dt><dd id="sensor-close">Nicht verfügbar</dd>
+        <dt id="sensor-pin-warning">Warnlicht (Switch1 · GPIO unbekannt)</dt><dd id="sensor-warning">Nicht verfügbar</dd>
+        <dt id="sensor-pin-light">Zugangsbeleuchtung (Switch2 · GPIO unbekannt)</dt><dd id="sensor-light">Nicht verfügbar</dd>
+      </dl>
+      <h3>Relais (nur Anzeige)</h3>
+      <p>GPIOs zeigen die Tasmota-Relay-Rollen. Ihre Zuordnung zu Power und die Verdrahtung müssen geprüft werden. Der Power-Status ist keine Kontaktprüfung.</p>
+      <dl>
+        <dt id="relay-pin-open">Power1 · Relay-Rolle unbekannt · GPIO unbekannt · ON: AUF</dt><dd id="relay-open">Nicht verfügbar</dd>
+        <dt id="relay-pin-close">Power2 · Relay-Rolle unbekannt · GPIO unbekannt · ON: ZU</dt><dd id="relay-close">Nicht verfügbar</dd>
+        <dt id="relay-pin-stop">Power3 · Relay-Rolle unbekannt · GPIO unbekannt · ON: STOPP</dt><dd id="relay-stop">Nicht verfügbar</dd>
+      </dl>
+      <label><span>Aktuelle Betriebsart</span>
+        <select id="mode">
+          <option value="offline">Offline</option>
+          <option value="simulation_manual">Simulation manuell</option>
+          <option value="simulation_auto">Simulation automatisch</option>
+          <option value="real_live">Real Live</option>
+        </select>
+      </label>
+      <button id="apply-mode" type="button" disabled>Betriebsart aktivieren</button>
+      <fieldset id="manual-sensors" disabled>
+        <legend>Manuelle Sensoren (nur Simulation)</legend>
+        <label><input type="checkbox" data-sensor="open"> Motor AUF</label>
+        <label><input type="checkbox" data-sensor="close"> Motor ZU</label>
+        <label><input type="checkbox" data-sensor="warning"> Warnlicht</label>
+        <label><input type="checkbox" data-sensor="light"> Zugangsbeleuchtung</label>
+      </fieldset>
+      <h2>Gespeicherte Konfiguration</h2>
+      <label><span>Gespeicherter Startmodus</span>
+        <select id="startup-mode">
+          <option value="offline">Offline</option>
+          <option value="simulation_manual">Simulation manuell</option>
+          <option value="simulation_auto">Simulation automatisch</option>
+          <option value="real_live">Real Live</option>
+        </select>
+      </label>
+      <label><span>Öffnungszeit (s)</span><input id="open-duration" type="number" min="1" max="120" step="1"></label>
+      <label><span>Schließungszeit (s)</span><input id="close-duration" type="number" min="1" max="120" step="1"></label>
+      <label><span>Endlagen-Toleranz ± (s)</span><input id="endpoint-tolerance" type="number" min="0" max="10" step="1"></label>
+      <p>Die Toleranz muss kleiner als beide Laufzeiten sein. Reale Endlagen werden nur geschätzt.</p>
+      <label><span>Abschlussdauer (ms; mindestens 2000 wirksam)</span><input id="final-tone" type="number" min="0" max="10000" step="1"></label>
+      <label><span>Signalintervall (ms)</span><input id="beep-interval" type="number" min="100" max="10000" step="1"></label>
+      <label><input id="audio-default" type="checkbox"> Ton standardmäßig an</label>
+      <label><input id="geo-default" type="checkbox"> Standort standardmäßig an</label>
+      <label><span>GPS-Aktualisierung (s)</span><input id="geo-interval" type="number" min="1" max="60" step="1" required></label>
+      <p>Standard 15 Sekunden; während einer Torfahrt pausiert die Aktualisierung. Die letzte Position gilt höchstens 60 Sekunden.</p>
+      <h3>MQTT</h3>
+      <label><span>MQTT aktiv</span>
+        <select id="mqtt-mode">
+          <option value="off">Off</option>
+          <option value="readonly">Readonly</option>
+          <option value="readwrite">Readwrite (vorbereitet)</option>
+        </select>
+      </label>
+      <label><span>MQTT-Gerät</span><input id="mqtt-device" type="text" maxlength="64" pattern="[A-Za-z0-9_-]+" required></label>
+      <label><span>MQTT-Basis-Topic</span><input id="mqtt-topic" type="text" maxlength="200"></label>
+      <p>Standard: /home/&lt;device&gt;; ein leeres Topic stellt den Standard wieder her. Readwrite nimmt noch keine Befehle an. MQTT- und Home-Assistant-Integration sind aktuell nicht getestet; alte HA-Einträge können erhalten bleiben.</p>
+      <p>Simulation und Real Live verwenden dieselben MQTT-Topics und HA-Entitäten. Die Nutzlast enthält <code>source</code> und <code>mode</code>; simulierte Werte können Automationen auslösen. Entsprechende Automationen während der Simulation deaktivieren.</p>
+      <p>Gerätename: Buchstaben, Ziffern, _ und -. Topic: zusätzlich / und ., ohne abschließenden / und ohne Wildcards.</p>
+      <h3>Standortregel für Real Live</h3>
+      <label><span>Breitengrad (°)</span><input id="geo-lat" type="number" min="-90" max="90" step="any"></label>
+      <label><span>Längengrad (°)</span><input id="geo-lon" type="number" min="-180" max="180" step="any"></label>
+      <label><span>Toleranz Breitengrad ± (°)</span><input id="geo-lat-tolerance" type="number" min="0" max="90" step="any"></label>
+      <label><span>Toleranz Längengrad ± (°)</span><input id="geo-lon-tolerance" type="number" min="0" max="180" step="any"></label>
+      <label><span>Interne Hosts (mit ; trennen)</span><input id="internal-hosts" type="text" maxlength="512"></label>
+      <p>Alle vier Standortwerte setzen oder leer lassen. Bei internen Hosts entfällt die Standortprüfung. Host-Header und Browser-GPS sind manipulierbar; den Zugriff zusätzlich absichern.</p>
+      <button id="save-config" type="button" disabled>Startmodus und Konfiguration speichern</button>
+      <p>Nach Neustart startet der gespeicherte Simulationsmodus automatisch. Real Live startet nur bei unveränderter freigegebener GPIO-Zuordnung und ausgeschalteten Relais. Die Vorschau schaltet keine echten Relais.</p>
+      <p role="alert" style="color: #c00">Warnung: Bei gleichzeitig fehlgeschlagenem Schreiben und Löschen der GPIO-Freigabe kann nach Neustart eine alte Freigabe wirksam bleiben. Tasmotas eigene Relaissteuerung und das Einschaltverhalten werden hierdurch nicht gesperrt.</p>
+      <h2>Einstellungen dieses Browsers</h2>
+      <label><span>Ton</span>
+        <select id="audio-preference">
+          <option value="default">Gerätestandard</option>
+          <option value="on">An</option>
+          <option value="off">Aus</option>
+        </select>
+      </label>
+      <label><span>Standort</span>
+        <select id="geo-preference">
+          <option value="default">Gerätestandard</option>
+          <option value="on">An</option>
+          <option value="off">Aus</option>
+        </select>
+      </label>
+      <p id="preferences-message" role="status">Die Browserauswahl wird per Cookie gespeichert.</p>
+      <p>Ton kann eine Browserfreigabe erfordern. Standort benötigt HTTPS und eine Standortfreigabe.</p>
+    </section>
+    <section>
+      <h2>Torsteuerung – Vorschau</h2>
+      <iframe class="phone" title="Torsteuerung in Handygröße" src="/tor159/?preview=1"></iframe>
+    </section>
+  </div>
+  <section>
+    <h2>Request-Header</h2>
+    <p id="headers-status" role="status">Header werden geladen...</p>
+    <dl id="headers" class="headers"></dl>
+  </section>
+  <script>
+    const $ = id => document.getElementById(id);
+    const modes = { offline: 'Offline', simulation_manual: 'Simulation manuell', simulation_auto: 'Simulation automatisch', real_live: 'Real Live' };
+    const sensorRoles = {open: ['Motor-AUF-Signal', 'Switch4'], close: ['Motor-ZU-Signal', 'Switch3'], warning: ['Warnlicht', 'Switch1'], light: ['Zugangsbeleuchtung', 'Switch2']};
+    const pinLabel = pin => Number.isInteger(pin) && pin >= 0 ? 'GPIO' + pin : 'GPIO unbekannt';
+    const sensors = document.querySelectorAll('[data-sensor]');
+    let latest = null;
+    let configInitialized = false;
+    let configToken = null;
+    let mqttTopicAuto = true;
+    let busy = false;
+    let statusRequest = 0;
+    let statusPending = null;
+    let statusVersion = '';
+    let lastStatus = 0;
+    let lastSetup = 0;
+    let setupData = null;
+    let nextPollAt = 0;
+
+    function displayHeaders(context) {
+      const list = $('headers');
+      list.replaceChildren();
+      if (!context || !Array.isArray(context.headers)) {
+        $('headers-status').textContent = 'Request-Header nicht verfügbar.';
+        return;
+      }
+      $('headers-status').textContent = 'Verfügbare Header des letzten Statusabrufs. Zugangsdaten werden soweit erkannt maskiert.';
+      for (const header of context.headers) {
+        if (typeof header.name !== 'string' || typeof header.value !== 'string') continue;
+        const name = document.createElement('dt');
+        const value = document.createElement('dd');
+        name.textContent = header.name;
+        value.textContent = header.value;
+        list.append(name, value);
+      }
+    }
+
+    function readPreference(name) {
+      const entry = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith(name + '='));
+      if (!entry) return 'default';
+      const value = entry.slice(name.length + 1);
+      if (value === 'on' || value === 'off') return value;
+      console.warn('Ungültige Browser-Einstellung:', name);
+      return 'default';
+    }
+
+    function savePreference(name, select) {
+      const value = select.value;
+      try {
+        const age = value === 'default' ? 0 : 31536000;
+        document.cookie = `${name}=${value}; Path=/; Max-Age=${age}; SameSite=Lax` + (location.protocol === 'https:' ? '; Secure' : '');
+        if (readPreference(name) !== value) throw new Error('Cookie wurde nicht gespeichert');
+        $('preferences-message').textContent = 'Browser-Einstellung gespeichert.';
+      } catch (error) {
+        select.value = readPreference(name);
+        $('preferences-message').textContent = 'Browser-Einstellung nicht gespeichert: ' + error.message;
+      }
+    }
+    $('audio-preference').value = readPreference('tor_audio');
+    $('geo-preference').value = readPreference('tor_geo');
+    $('audio-preference').addEventListener('change', event => savePreference('tor_audio', event.target));
+    $('geo-preference').addEventListener('change', event => savePreference('tor_geo', event.target));
+
+    function display(data) {
+      latest = data;
+      lastStatus = Date.now();
+      displayHeaders(data.proxy_context || data.request_context);
+      $('mode-label').textContent = `Betriebsart: ${modes[data.mode] || 'Unbekannt'} · Quelle: ${data.source}`;
+      $('sensor-message').textContent = data.error || (data.source === 'unavailable' ? 'Eingänge offline.' : `Quelle: ${data.source}`);
+      for (const name of ['open', 'close', 'warning', 'light']) {
+        const value = data.inputs[name];
+        $('sensor-' + name).textContent = value === true ? 'Aktiv' : value === false ? 'Inaktiv' : 'Nicht verfügbar';
+        const [label, role] = sensorRoles[name];
+        $('sensor-pin-' + name).textContent = `${label} (${role} · ${pinLabel(data.sensor_pins?.[name])})`;
+      }
+      for (const [index, name] of ['open', 'close', 'stop'].entries()) {
+        const value = Array.isArray(data.relays) ? data.relays[index] : null;
+        $('relay-' + name).textContent = value === true ? 'ON' : value === false ? 'OFF' : 'Nicht verfügbar';
+        const pin = Array.isArray(data.relay_pins) ? data.relay_pins[index] : null;
+        const role = Array.isArray(data.relay_roles) ? data.relay_roles[index] : null;
+        const action = ['AUF', 'ZU', 'STOPP'][index];
+        $('relay-pin-' + name).textContent = `Power${index + 1} · ${role || 'Relay-Rolle unbekannt'} · ${pinLabel(pin)} · ON: ${action}`;
+      }
+      $('manual-sensors').disabled = busy || data.mode !== 'simulation_manual';
+      $('apply-mode').disabled = busy;
+      $('save-config').disabled = busy;
+      if (!busy) for (const input of sensors) input.checked = data.inputs[input.dataset.sensor] === true;
+      $('audio-preference').value = readPreference('tor_audio');
+      $('geo-preference').value = readPreference('tor_geo');
+      if (!configInitialized) {
+        $('mode').value = data.mode;
+        $('startup-mode').value = data.startup_mode;
+        $('open-duration').value = data.open_duration_s;
+        $('close-duration').value = data.close_duration_s;
+        $('endpoint-tolerance').value = data.endpoint_tolerance_s;
+        $('final-tone').value = data.final_tone_ms;
+        $('beep-interval').value = data.beep_interval_ms;
+        $('audio-default').checked = data.audio_default;
+        $('geo-default').checked = data.geo_default;
+        $('geo-interval').value = data.geo_interval_s;
+        $('mqtt-mode').value = data.mqtt_mode;
+        $('mqtt-device').value = data.mqtt_device;
+        $('mqtt-topic').value = data.mqtt_topic;
+        mqttTopicAuto = data.mqtt_topic_auto;
+        const policy = data.geo_policy;
+        for (const [id, key, textKey] of [['geo-lat','lat_e6','lat_text'], ['geo-lon','lon_e6','lon_text'], ['geo-lat-tolerance','lat_tolerance_e6','lat_tolerance_text'], ['geo-lon-tolerance','lon_tolerance_e6','lon_tolerance_text']]) {
+          $(id).value = policy[textKey] ?? (policy[key] == null ? '' : String(policy[key] / 1000000));
+        }
+        $('internal-hosts').value = policy.internal_hosts;
+        configToken = data.config_token;
+        configInitialized = true;
+      }
+    }
+
+    function unavailable(message) {
+      latest = null;
+      statusVersion = '';
+      setupData = null;
+      lastSetup = 0;
+      $('manual-sensors').disabled = true;
+      $('apply-mode').disabled = true;
+      $('save-config').disabled = true;
+      $('mode-label').textContent = 'Status nicht verfügbar: ' + message;
+      $('sensor-message').textContent = 'Verbindung fehlgeschlagen: ' + message;
+      $('headers').replaceChildren();
+      $('headers-status').textContent = 'Header nicht verfügbar: ' + message;
+      for (const name of ['open', 'close', 'warning', 'light']) $('sensor-' + name).textContent = 'Nicht verfügbar';
+      for (const name of ['open', 'close', 'stop']) $('relay-' + name).textContent = 'Nicht verfügbar';
+      for (const [name, [label, role]] of Object.entries(sensorRoles)) $('sensor-pin-' + name).textContent = `${label} (${role} · GPIO unbekannt)`;
+      for (const [index, name] of ['open', 'close', 'stop'].entries()) $('relay-pin-' + name).textContent = `Power${index + 1} · Relay-Rolle unbekannt · GPIO unbekannt · ON: ${['AUF', 'ZU', 'STOPP'][index]}`;
+    }
+
+    function cancelStatus() {
+      statusRequest++;
+      if (statusPending) statusPending.controller.abort();
+      statusPending = null;
+    }
+
+    function validStatus(data) {
+      return ['offline', 'simulation_manual', 'simulation_auto', 'real_live'].includes(data.mode) &&
+        ['IDLE', 'OPEN', 'CLOSE', 'DONE', 'ERROR'].includes(data.state) &&
+        ['real', 'simulation', 'unavailable'].includes(data.source) &&
+        typeof data.error === 'string' && typeof data.mapping_fault === 'boolean' &&
+        typeof data.mode_token === 'string' && typeof data.config_token === 'string' &&
+        typeof data.endpoint === 'string' && Number.isFinite(data.countdown_s) &&
+        (data.sim_position === null || (Number.isFinite(data.sim_position) && data.sim_position >= 0 && data.sim_position <= 10000));
+    }
+
+    async function refresh(force = false) {
+      if (force) cancelStatus();
+      if (statusPending) return;
+      const requestId = ++statusRequest;
+      const controller = new AbortController();
+      const nonce = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + requestId;
+      const loadSetup = force || !setupData || Date.now() - lastSetup >= 5000;
+      statusPending = {controller, requestId, started: Date.now()};
+      try {
+        const query = new URLSearchParams({adaptive: '1', version: statusVersion, nonce});
+        const [response, setupResponse] = await Promise.all([
+          fetch('/tor159/status.json?' + query, {cache: 'no-store', signal: controller.signal}),
+          loadSetup ? fetch('/tor159/setup/status.json?' + new URLSearchParams({nonce}),
+            {cache: 'no-store', signal: controller.signal}) : Promise.resolve(null)
+        ]);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        if (setupResponse && !setupResponse.ok) throw new Error('Setup-Zugriff: HTTP ' + setupResponse.status);
+        const data = await response.json();
+        const setup = setupResponse ? await setupResponse.json() : setupData;
+        if (requestId !== statusRequest) return;
+        if (data.nonce !== nonce || typeof data.version !== 'string' || !data.version)
+          throw new Error('Ungültige oder zwischengespeicherte Statusantwort');
+        if (!setup || (setupResponse && setup.nonce !== nonce) ||
+            !Array.isArray(setup.relays) || setup.relays.length !== 3 ||
+            !setup.relays.every(value => value === true || value === false || value === null) ||
+            !setup.sensor_pins || !Array.isArray(setup.relay_pins) || setup.relay_pins.length !== 3 ||
+            !Array.isArray(setup.relay_roles) || setup.relay_roles.length !== 3)
+          throw new Error('Ungültige oder zwischengespeicherte Setup-Antwort');
+        let next;
+        if (data.unchanged === true) {
+          if (!latest || data.version !== statusVersion || ['OPEN', 'CLOSE'].includes(latest.state))
+            throw new Error('Statusbasis fehlt oder ist veraltet');
+          next = latest;
+        } else if (data.partial === true) {
+          if (!latest || data.version !== statusVersion || data.mode !== latest.mode ||
+              data.mode_token !== latest.mode_token || data.config_token !== latest.config_token ||
+              !validStatus(data))
+            throw new Error('Ungültiger Teilstatus');
+          next = {...latest, ...data};
+        } else {
+          if (!validStatus(data) || !Array.isArray(data.history) || !data.geo_policy || !data.inputs ||
+              !Number.isInteger(data.geo_interval_s) || data.geo_interval_s < 1 || data.geo_interval_s > 60)
+            throw new Error('Ungültiger vollständiger Status');
+          statusVersion = data.version;
+          next = data;
+        }
+        setupData = setup;
+        if (setupResponse) lastSetup = Date.now();
+        display({...next, relays: setup.relays, sensor_pins: setup.sensor_pins,
+          relay_pins: setup.relay_pins, relay_roles: setup.relay_roles});
+      } catch (error) {
+        if (requestId !== statusRequest) return;
+        unavailable(error.message);
+      } finally {
+        if (statusPending && statusPending.requestId === requestId) {
+          statusPending = null;
+          nextPollAt = Date.now() + (latest && ['OPEN', 'CLOSE'].includes(latest.state) ? 1000 : 5000);
+        }
+      }
+    }
+
+    async function post(url, data) {
+      if (busy) return;
+      cancelStatus();
+      busy = true;
+      $('manual-sensors').disabled = true;
+      $('apply-mode').disabled = true;
+      $('save-config').disabled = true;
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(data)
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.message || 'Anfrage fehlgeschlagen');
+        $('notice').textContent = result.message;
+        if (url === '/tor159/config' && result.status) configToken = result.status.config_token;
+        if (result.status) {
+          statusVersion = '';
+          display(result.status);
+        }
+      } catch (error) {
+        $('notice').textContent = 'Fehler: ' + error.message;
+      } finally {
+        busy = false;
+        await refresh(true);
+      }
+    }
+
+    for (const input of sensors) {
+      input.addEventListener('change', () => {
+        if (latest) post('/tor159/sensors', { name: input.dataset.sensor, value: String(input.checked), expected_mode: latest.mode, mode_token: latest.mode_token });
+      });
+    }
+    $('apply-mode').addEventListener('click', () => {
+      const mode = $('mode').value;
+      if (mode === 'real_live' && !confirm('Real Live aktiviert echte Relaisbefehle. Nur nach Sicherheitsprüfung fortfahren.')) return;
+      if (latest && latest.mapping_fault && mode === 'offline' && !confirm('Verdrahtung und Torzustand geprüft? Offline bestätigt keinen physischen Stopp.')) return;
+      if (latest) post('/tor159/mode', { mode, expected_mode: latest.mode, mode_token: latest.mode_token, mapping_ack: latest.mapping_fault && mode === 'offline' ? '1' : '0' });
+    });
+    $('mqtt-device').addEventListener('input', () => {
+      if (mqttTopicAuto) $('mqtt-topic').value = '/home/' + $('mqtt-device').value;
+    });
+    $('mqtt-topic').addEventListener('input', () => {
+      const topic = $('mqtt-topic').value;
+      mqttTopicAuto = topic === '' || topic === '/home/' + $('mqtt-device').value;
+    });
+    function degreeToE6(text) {
+      if (text.length > 96 || !/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null;
+      const negative = text.startsWith('-');
+      const [whole, fraction = ''] = (negative ? text.slice(1) : text).split('.');
+      const integer = Number(whole || '0');
+      if (!Number.isSafeInteger(integer) || integer > 180) return null;
+      let value = integer * 1000000 + Number((fraction + '000000').slice(0, 6));
+      const extra = Number(fraction[6] || '0');
+      if (extra > 5 || (extra === 5 && (!negative || /[1-9]/.test(fraction.slice(7))))) value++;
+      return negative ? -value : value;
+    }
+
+    $('save-config').addEventListener('click', () => {
+      if (!latest) return;
+      if ($('startup-mode').value === 'real_live' && !confirm('Real Live kann nach einem Neustart automatisch aktiv werden. GPIO-Zuordnung, Relais und Sicherheitseinrichtungen unabhängig prüfen. Trotzdem speichern?')) return;
+      if (!$('mqtt-device').validity.valid) {
+        $('notice').textContent = 'Ungültiges MQTT-Gerät: nur Buchstaben, Ziffern, _ und - verwenden.';
+        return;
+      }
+      if (!$('geo-interval').validity.valid) {
+        $('notice').textContent = 'GPS-Aktualisierung muss zwischen 1 und 60 Sekunden liegen.';
+        return;
+      }
+      const location = {};
+      for (const [id, key, textKey] of [['geo-lat','geo_lat_e6','geo_lat_text'], ['geo-lon','geo_lon_e6','geo_lon_text'], ['geo-lat-tolerance','geo_lat_tolerance_e6','geo_lat_tolerance_text'], ['geo-lon-tolerance','geo_lon_tolerance_e6','geo_lon_tolerance_text']]) {
+        const input = $(id);
+        if (!input.validity.valid) {
+          $('notice').textContent = 'Ungültiger Standortwert: ' + input.id;
+          return;
+        }
+        const value = input.value === '' ? '' : degreeToE6(input.value);
+        if (value === null) {
+          $('notice').textContent = 'Ungültiger Standortwert: ' + input.id;
+          return;
+        }
+        location[key] = String(value);
+        location[textKey] = input.value;
+      }
+      post('/tor159/config', {
+        expected_mode: latest.mode,
+        mode_token: latest.mode_token,
+        config_token: configToken,
+        startup_mode: $('startup-mode').value,
+        open_duration_s: $('open-duration').value,
+        close_duration_s: $('close-duration').value,
+        endpoint_tolerance_s: $('endpoint-tolerance').value,
+        final_tone_ms: $('final-tone').value,
+        beep_interval_ms: $('beep-interval').value,
+        audio_default: String($('audio-default').checked),
+        geo_default: String($('geo-default').checked),
+        geo_interval_s: $('geo-interval').value,
+        mqtt_mode: $('mqtt-mode').value,
+        mqtt_device: $('mqtt-device').value,
+        mqtt_topic: mqttTopicAuto ? '' : $('mqtt-topic').value,
+        ...location,
+        geo_lan_cidr: latest.geo_policy.lan_cidr,
+        internal_hosts: $('internal-hosts').value.split(';').map(host => host.trim()).join(';')
+      });
+    });
+    refresh();
+    setInterval(() => {
+      const now = Date.now();
+      if (statusPending && now - statusPending.started > 3500) {
+        cancelStatus();
+        unavailable('Statusanfrage überschritten');
+        nextPollAt = now + 5000;
+      } else if (latest && (now - lastStatus > (['OPEN', 'CLOSE'].includes(latest.state) ? 3500 : 7500) ||
+                            now - lastSetup > 7500)) {
+        cancelStatus();
+        unavailable('Status nicht rechtzeitig aktualisiert');
+        nextPollAt = now + 5000;
+      }
+      if (!busy && !statusPending && now >= nextPollAt) refresh();
+    }, 100);
+  </script>
+</body>
+</html>
