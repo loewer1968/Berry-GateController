@@ -1,5 +1,15 @@
 # Deployment über Tasmota-Manager MCP
 
+**Stand 08.12.2026, GPS-Aktualisierung:** Controller und beide Webseiten
+wurden auf Gerät 101 übertragen und byteweise rückgelesen. Der Controller
+wurde im Wartungsmodus auf dem Gerät kompiliert; der ursprüngliche
+Bootloader wurde wiederhergestellt. Nach Berry-Neustart meldete die
+Steuerung `real_live`, `IDLE`, MQTT der Tor-Anwendung `off`, drei Relais
+`OFF` und das GPS-Standardintervall von 15 Sekunden. Konfiguration und
+Zugangsliste blieben unverändert. Es wurden keine Fahrbefehle oder
+Relaisaktionen ausgeführt; GPS über HTTPS/Proxy und die tatsächliche
+Relaislatenz bleiben ungeprüft. Der Antrieb bleibt getrennt.
+
 **Stand 08.12.2026:** Adaptives Status-Polling und das manuelle
 Aktualisierungssymbol wurden auf Gerät 101 übertragen. Der Controller wurde
 im Wartungsmodus auf dem Gerät kompiliert; alle drei Dateien wurden

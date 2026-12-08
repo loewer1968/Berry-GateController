@@ -1,5 +1,13 @@
 # Berry-GateController
 
+> **Warnung: Nutzung ausschließlich auf eigene Gefahr.** Dieses Projekt ist
+> ein ungeprüfter Prototyp und nicht für den realen Torbetrieb freigegeben.
+> Fehlfunktionen können Personen gefährden und Sachschäden verursachen.
+> Den Antrieb physisch getrennt lassen; Software ersetzt weder Not-Halt
+> noch fachkundige Prüfung der Sicherheitsfunktionen.
+>
+> [Warnbild: eingeklemmtes Fahrzeug](./images/tor-warnung.png)
+
 Prototyp einer Torsteuerung mit Berry für Tasmota auf einem WT32-ETH01,
 inklusive Simulation, Countdown, Sensoranzeige und MQTT Discovery.
 
@@ -95,7 +103,7 @@ zu fünf Sekunden. Kurze Ereignisse werden über den begrenzten Verlauf
 nachgeführt; mehr als fünf zwischenzeitliche Ereignisse können verloren
 gehen.
 
-**Lokal geändert, noch nicht deployt:** GPS wird beim Öffnen und anschließend
+**Seit 08.12.2026 auf Gerät 101 deployt:** GPS wird beim Öffnen und anschließend
 im konfigurierbaren Intervall aktualisiert (Standard 15 Sekunden, 1–60).
 Während einer erkannten AUF-/ZU-Fahrt pausiert die Aktualisierung. Bei
 fehlendem, außerhalb liegendem oder fehlgeschlagenem GPS erscheint vor der
@@ -108,6 +116,8 @@ Gerät gegen das Toleranzfenster geprüft. Der Browser kann Position und Alter
 manipulieren; dies ist keine unabhängige Sicherheitsprüfung. Die bestehende
 Host-Ausnahme bleibt bestehen. Eine extern gestartete Fahrt wird eventuell
 erst bei der nächsten Statusabfrage erkannt.
+Das GPS-Verhalten über den tatsächlichen HTTPS-Proxy und die Relaislatenz
+wurden nach dem Deployment nicht getestet.
 
 **Seit 08.12.2026 auf Gerät 101 deployt:** Gespeicherte Simulationsmodi werden
 nach Neustart wiederhergestellt, sofern keine GPIO-Fehlerverriegelung oder
