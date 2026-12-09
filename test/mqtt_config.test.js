@@ -26,7 +26,7 @@ function setup() {
   };
   let posted;
   const context = vm.createContext({
-    document, location: {protocol: 'https:'}, URLSearchParams, AbortController, console,
+    document, window: {isSecureContext: false}, navigator: {}, location: {protocol: 'https:'}, URLSearchParams, AbortController, console,
     setInterval(fn, ms) { intervals.push({fn, ms}); }, confirm: () => true,
     fetch(url, options) {
       if (options && options.method === 'POST') posted = new URLSearchParams(options.body);
@@ -41,7 +41,7 @@ function setup() {
     endpoint_tolerance_s: 2, final_tone_ms: 2200, beep_interval_ms: 1000,
     audio_default: true, geo_default: true, geo_interval_s: 15, mqtt_mode: 'off', mqtt_device: 'GateController',
     mqtt_topic: '/home/GateController', mqtt_topic_auto: true,
-    geo_policy: {lat_e6: null, lon_e6: null, lat_tolerance_e6: null, lon_tolerance_e6: null, internal_hosts: '', lan_cidr: '192.0.2.0/24'}
+    geo_policy: {lat_e6: null, lon_e6: null, radius_m: 1, internal_hosts: '', lan_cidr: '192.0.2.0/24'}
   };
   vm.runInContext('display(testData)', context);
   return {elements, context, intervals, posted: () => posted};
@@ -219,25 +219,81 @@ test('location configuration preserves all entered digits and sends compatible m
   const {elements, posted} = setup();
   elements.get('geo-lat').value = '48.123456789012';
   elements.get('geo-lon').value = '-11.987654321';
-  elements.get('geo-lat-tolerance').value = '0.0000005';
-  elements.get('geo-lon-tolerance').value = '0.001000000000';
+  elements.get('geo-radius').value = '25';
   elements.get('save-config').listeners.click();
   assert.equal(posted().get('geo_lat_text'), '48.123456789012');
   assert.equal(posted().get('geo_lat_e6'), '48123457');
   assert.equal(posted().get('geo_lon_text'), '-11.987654321');
   assert.equal(posted().get('geo_lon_e6'), '-11987654');
-  assert.equal(posted().get('geo_lat_tolerance_e6'), '1');
-  assert.equal(posted().get('geo_lon_tolerance_text'), '0.001000000000');
+  assert.equal(posted().get('geo_radius_m'), '25');
 });
 
 test('stored full precision is displayed after loading configuration', () => {
   const {elements, context} = setup();
   context.testData.geo_policy = {
-    lat_e6: 48123457, lon_e6: -11987654, lat_tolerance_e6: 1, lon_tolerance_e6: 1000,
+    lat_e6: 48123457, lon_e6: -11987654, radius_m: 15,
     lat_text: '48.123456789012', lon_text: '-11.987654321',
     lat_tolerance_text: '0.0000005', lon_tolerance_text: '0.001000000000', internal_hosts: ''
   };
   vm.runInContext('configInitialized = false; display(testData)', context);
   assert.equal(elements.get('geo-lat').value, '48.123456789012');
-  assert.equal(elements.get('geo-lon-tolerance').value, '0.001000000000');
+  assert.equal(elements.get('geo-radius').value, 15);
+});
+
+test('live GPS updates distance and color from edited target and radius, and copies coordinates only on request', () => {
+  const {elements, context} = setup();
+  let success;
+  let error;
+  context.window.isSecureContext = true;
+  context.navigator.geolocation = {
+    watchPosition(onSuccess, onError) { success = onSuccess; error = onError; return 42; },
+    clearWatch() {}
+  };
+  vm.runInContext('geoWatchEnabled = false; syncLocationWatch()', context);
+  elements.get('geo-lat').value = '0';
+  elements.get('geo-lon').value = '0';
+  elements.get('geo-radius').value = '100';
+  success({coords: {latitude: 0.0004, longitude: 0}, timestamp: Date.now()});
+  assert.match(elements.get('geo-current-distance').textContent, /44\.5 m/);
+  assert.equal(elements.get('geo-live').className, 'geo-live geo-green');
+  elements.get('geo-radius').value = '60';
+  elements.get('geo-radius').listeners.input();
+  assert.equal(elements.get('geo-live').className, 'geo-live geo-yellow');
+  elements.get('geo-radius').value = '20';
+  elements.get('geo-radius').listeners.input();
+  assert.equal(elements.get('geo-live').className, 'geo-live geo-red');
+  elements.get('geo-lat').value = '0.0003';
+  elements.get('geo-lat').listeners.input();
+  assert.equal(elements.get('geo-live').className, 'geo-live geo-yellow');
+  elements.get('geo-radius').value = '';
+  elements.get('geo-radius').listeners.input();
+  assert.equal(elements.get('geo-live').className, 'geo-live geo-red');
+  assert.equal(elements.get('geo-lat').value, '0.0003');
+  elements.get('geo-use-current').listeners.click();
+  assert.equal(elements.get('geo-lat').value, '0.0004');
+  assert.equal(elements.get('geo-live').className, 'geo-live geo-green');
+  error({message: 'Keine Freigabe'});
+  assert.match(elements.get('geo-current').textContent, /Keine Freigabe/);
+  assert.equal(elements.get('geo-use-current').disabled, true);
+  assert.equal(elements.get('geo-live').className, 'geo-live');
+  const previousSuccess = success;
+  context.document.cookie = 'tor_geo=off';
+  vm.runInContext('syncLocationWatch()', context);
+  context.document.cookie = 'tor_geo=on';
+  vm.runInContext('syncLocationWatch()', context);
+  previousSuccess({coords: {latitude: 1, longitude: 1}, timestamp: Date.now()});
+  assert.equal(elements.get('geo-use-current').disabled, true);
+  success({coords: {latitude: 0.0004, longitude: 0}, timestamp: Date.now()});
+  assert.equal(elements.get('geo-use-current').disabled, false);
+});
+
+test('invalid meter radius is rejected and an empty radius is sent as the default', () => {
+  const {elements, posted} = setup();
+  elements.get('geo-radius').value = '0';
+  elements.get('save-config').listeners.click();
+  assert.equal(posted(), undefined);
+  assert.match(elements.get('notice').textContent, /Radius/);
+  elements.get('geo-radius').value = '';
+  elements.get('save-config').listeners.click();
+  assert.equal(posted().get('geo_radius_m'), '');
 });

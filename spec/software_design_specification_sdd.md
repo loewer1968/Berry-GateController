@@ -1,10 +1,11 @@
 # Software Design Specification (SDD): Torlauf-Countdown, MQTT Discovery, `tor.conf` & Test-Mockup
 
-> **Lokale Änderung, noch nicht deployt:** Gespeicherte Simulationsmodi werden
+> **Auf Gerät 101 deployt:** Gespeicherte Simulationsmodi werden
 > beim Neustart wiederhergestellt, sofern keine Konfigurations- oder
 > GPIO-Fehlerverriegelung vorliegt. Real Live behält seine bestehenden
 > Freigabeprüfungen. Vollständige GEO-Eingaben werden zusätzlich als Text
-> gespeichert; die Standortprüfung verwendet weiterhin Mikrograd. Einzelheiten
+> gespeichert; die Standortprüfung vergleicht Mikrograd-Koordinaten mit einem
+> Radius in Metern (bei älteren Konfigurationen standardmäßig 1 m). Einzelheiten
 > und Grenzen stehen in der [Projektübersicht](../README.md).
 
 > **Deployment 07.12.2026:** Ein gespeichertes `real_live` kann
@@ -98,12 +99,14 @@ und `/tor159/config`.
 Die alten Tor-Webrouten entfallen nach Deployment; das UFS-Verzeichnis `/tor`
 und die Tasmota-Homepage bleiben unverändert.
 
-Die Konfiguration speichert die Referenzkoordinaten und unabhängige
-Toleranzen als ganzzahlige Mikrograd sowie interne Hosts in `tor.conf`.
-Die Standortwerte und die Hostliste sind standardmäßig leer. Im
+Lokal speichert die Konfiguration die Referenzkoordinaten als ganzzahlige
+Mikrograd, einen Radius in ganzen Metern und interne Hosts in `tor.conf`.
+Die Standortwerte und die Hostliste sind standardmäßig leer; ohne gespeicherten
+Radius gilt 1 m. Frühere Grad-Toleranzen werden nicht für die Prüfung verwendet.
+Im
 Real-Live-Modus blockiert Berry Öffnen und Schließen, wenn der Host nicht
-gelistet und der vom Browser übermittelte Standort außerhalb der beiden
-Toleranzen oder nicht verfügbar ist. Modus- und
+gelistet und der vom Browser übermittelte Standort außerhalb des Radius oder
+nicht verfügbar ist. Modus- und
 Konfigurationstoken werden vor dem Fahrbefehl geprüft. Stopp benötigt keinen
 Standort. Browser-GPS ist manipulierbar; Software-Stopp ersetzt keinen
 Not-Halt. Einzelheiten und Voraussetzungen: [Nginx-Setup](../nginx.md).

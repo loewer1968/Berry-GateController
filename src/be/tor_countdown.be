@@ -43,6 +43,7 @@ class TorController
       "audio_default": true,
       "geo_default": true,
       "geo_interval_s": 15,
+      "geo_radius_m": 1,
       "geo_lat_e6": nil,
       "geo_lon_e6": nil,
       "geo_lat_tolerance_e6": nil,
@@ -124,6 +125,12 @@ class TorController
     return false
   end
 
+  def geo_sine(value)
+    # Tasmota math.sin loses meter-scale precision; arguments stay within +/- pi/2.
+    var squared = value * value
+    return value * (1.0 + squared * (-0.1666666666666667 + squared * (0.008333333333333333 + squared * (-0.0001984126984126984 + squared * (0.0000027557319223985893 + squared * (-0.00000002505210838544172 + squared * 0.00000000016059043836821613))))))
+  end
+
   def location_allowed(host, lat_text, lon_text)
     if self.is_internal_host(host) return true end
     var ref_lat = self.config["geo_lat_e6"]
@@ -133,11 +140,28 @@ class TorController
       var lat = int(lat_text)
       var lon = int(lon_text)
       if str(lat) != lat_text || str(lon) != lon_text || lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000 return false end
-      var dlat = lat - ref_lat
-      var dlon = lon - ref_lon
-      if dlat < 0 dlat = -dlat end
-      if dlon < 0 dlon = -dlon end
-      return dlat <= self.config["geo_lat_tolerance_e6"] && dlon <= self.config["geo_lon_tolerance_e6"]
+      var radius = self.config["geo_radius_m"]
+      var use_antipode = radius > 10007543
+      if use_antipode
+        ref_lat = -ref_lat
+        ref_lon = ref_lon > 0 ? ref_lon - 180000000 : ref_lon + 180000000
+      end
+      var radians = 0.000000017453292519943295
+      var sin_lat = self.geo_sine((lat - ref_lat) * radians / 2)
+      var delta_lon = lon - ref_lon
+      if delta_lon > 180000000 delta_lon -= 360000000
+      elif delta_lon < -180000000 delta_lon += 360000000 end
+      var sin_lon = self.geo_sine(delta_lon * radians / 2)
+      var abs_ref_lat = ref_lat < 0 ? -ref_lat : ref_lat
+      var abs_lat = lat < 0 ? -lat : lat
+      var cos_ref = self.geo_sine((90000000 - abs_ref_lat) * radians)
+      var cos_lat = self.geo_sine((90000000 - abs_lat) * radians)
+      var a = sin_lat * sin_lat + cos_ref * cos_lat * sin_lon * sin_lon
+      # Comparing the antipodal distance avoids loss of precision near a half-circumference.
+      var limit_m = use_antipode ? (20015086 - radius) + 0.796020572 : radius
+      var limit = self.geo_sine(limit_m / 12742000.0)
+      if use_antipode return a >= limit * limit end
+      return a <= limit * limit
     except .. as error, message
       return false
     end
@@ -225,6 +249,7 @@ class TorController
     if type(config["endpoint_tolerance_s"]) != "int" || config["endpoint_tolerance_s"] < 0 || config["endpoint_tolerance_s"] > 10 || config["endpoint_tolerance_s"] >= config["open_duration_s"] || config["endpoint_tolerance_s"] >= config["close_duration_s"] return false end
     if type(config["audio_default"]) != "bool" || type(config["geo_default"]) != "bool" return false end
     if type(config["geo_interval_s"]) != "int" || config["geo_interval_s"] < 1 || config["geo_interval_s"] > 60 return false end
+    if type(config["geo_radius_m"]) != "int" || config["geo_radius_m"] < 1 || config["geo_radius_m"] > 20000000 return false end
     if !self.valid_cidr(config["geo_lan_cidr"]) return false end
     if !self.valid_internal_hosts(config["internal_hosts"]) return false end
     if !self.valid_geo_text(config) return false end
@@ -232,10 +257,12 @@ class TorController
     var lon = config["geo_lon_e6"]
     var lat_tol = config["geo_lat_tolerance_e6"]
     var lon_tol = config["geo_lon_tolerance_e6"]
-    if lat == nil && lon == nil && lat_tol == nil && lon_tol == nil return true end
-    if type(lat) != "int" || type(lon) != "int" || type(lat_tol) != "int" || type(lon_tol) != "int" return false end
-    if lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000 return false end
-    if lat_tol < 0 || lat_tol > 90000000 || lon_tol < 0 || lon_tol > 180000000 return false end
+    if lat != nil || lon != nil
+      if type(lat) != "int" || type(lon) != "int" return false end
+      if lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000 return false end
+    end
+    if lat_tol != nil && (type(lat_tol) != "int" || lat_tol < 0 || lat_tol > 90000000) return false end
+    if lon_tol != nil && (type(lon_tol) != "int" || lon_tol < 0 || lon_tol > 180000000) return false end
     return true
   end
 
@@ -685,7 +712,7 @@ class TorController
     candidate["startup_mode"] = startup
     candidate["audio_default"] = audio_default
     candidate["geo_default"] = geo_default
-    for key : ["geo_lat_e6", "geo_lon_e6", "geo_lat_tolerance_e6", "geo_lon_tolerance_e6", "geo_lat_text", "geo_lon_text", "geo_lat_tolerance_text", "geo_lon_tolerance_text", "geo_lan_cidr", "internal_hosts"]
+    for key : ["geo_lat_e6", "geo_lon_e6", "geo_lat_tolerance_e6", "geo_lon_tolerance_e6", "geo_lat_text", "geo_lon_text", "geo_lat_tolerance_text", "geo_lon_tolerance_text", "geo_radius_m", "geo_lan_cidr", "internal_hosts"]
       candidate[key] = self.config[key]
     end
     var new_token = nil
@@ -698,14 +725,17 @@ class TorController
       candidate["endpoint_tolerance_s"] = int(tolerance)
       candidate["geo_interval_s"] = int(geo_interval)
       if policy != nil
-        for key : ["geo_lat_e6", "geo_lon_e6", "geo_lat_tolerance_e6", "geo_lon_tolerance_e6"]
+        for key : ["geo_lat_e6", "geo_lon_e6"]
           var text = policy[key]
           candidate[key] = text == "" ? nil : int(text)
           if text != "" && str(candidate[key]) != text return "Ungueltige Standortwerte" end
         end
-        for key : ["geo_lat_text", "geo_lon_text", "geo_lat_tolerance_text", "geo_lon_tolerance_text"]
+        for key : ["geo_lat_text", "geo_lon_text"]
           candidate[key] = policy.contains(key) && policy[key] != "" ? policy[key] : nil
         end
+        var radius = policy["geo_radius_m"]
+        candidate["geo_radius_m"] = radius == "" ? 1 : int(radius)
+        if radius != "" && str(candidate["geo_radius_m"]) != radius return "Ungueltiger Standort-Radius" end
         candidate["geo_lan_cidr"] = policy["geo_lan_cidr"]
         if policy.contains("internal_hosts") candidate["internal_hosts"] = policy["internal_hosts"] end
       end
@@ -803,6 +833,7 @@ class TorController
       "geo_policy": {
         "lat_e6": self.config["geo_lat_e6"], "lon_e6": self.config["geo_lon_e6"],
         "lat_tolerance_e6": self.config["geo_lat_tolerance_e6"], "lon_tolerance_e6": self.config["geo_lon_tolerance_e6"],
+        "radius_m": self.config["geo_radius_m"],
         "lat_text": self.config["geo_lat_text"], "lon_text": self.config["geo_lon_text"],
         "lat_tolerance_text": self.config["geo_lat_tolerance_text"], "lon_tolerance_text": self.config["geo_lon_tolerance_text"],
         "lan_cidr": self.config["geo_lan_cidr"], "internal_hosts": self.config["internal_hosts"]
@@ -1022,12 +1053,12 @@ class TorController
     var tolerance = webserver.has_arg("endpoint_tolerance_s") ? webserver.arg("endpoint_tolerance_s") : str(self.config["endpoint_tolerance_s"])
     var geo_interval = webserver.has_arg("geo_interval_s") ? webserver.arg("geo_interval_s") : str(self.config["geo_interval_s"])
     var policy = nil
-    var keys = ["geo_lat_e6", "geo_lon_e6", "geo_lat_tolerance_e6", "geo_lon_tolerance_e6", "geo_lan_cidr"]
+    var keys = ["geo_lat_e6", "geo_lon_e6", "geo_radius_m", "geo_lan_cidr"]
     var policy_count = 0
     for key : keys
       if webserver.has_arg(key) policy_count += 1 end
     end
-    var text_keys = ["geo_lat_text", "geo_lon_text", "geo_lat_tolerance_text", "geo_lon_tolerance_text"]
+    var text_keys = ["geo_lat_text", "geo_lon_text"]
     var text_count = 0
     for key : text_keys
       if webserver.has_arg(key) text_count += 1 end

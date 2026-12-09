@@ -17,7 +17,14 @@
     .headers { overflow-wrap: anywhere; }
     .headers dt { font-weight: bold; }
     .headers dd { font-weight: normal; }
+    .geo-config { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 1fr); gap: 1rem; align-items: start; }
+    .geo-live { padding: .8rem; border: 1px solid #888; border-radius: .5rem; overflow-wrap: anywhere; }
+    .geo-live p { margin: .4rem 0; }
+    .geo-green { background: #176f35; color: white; }
+    .geo-yellow { background: #f3d54e; color: #111; }
+    .geo-red { background: #a00000; color: white; }
     @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
+    @media (max-width: 500px) { .geo-config { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -91,12 +98,20 @@
       <p>Simulation und Real Live verwenden dieselben MQTT-Topics und HA-Entitäten. Die Nutzlast enthält <code>source</code> und <code>mode</code>; simulierte Werte können Automationen auslösen. Entsprechende Automationen während der Simulation deaktivieren.</p>
       <p>Gerätename: Buchstaben, Ziffern, _ und -. Topic: zusätzlich / und ., ohne abschließenden / und ohne Wildcards.</p>
       <h3>Standortregel für Real Live</h3>
-      <label><span>Breitengrad (°)</span><input id="geo-lat" type="number" min="-90" max="90" step="any"></label>
-      <label><span>Längengrad (°)</span><input id="geo-lon" type="number" min="-180" max="180" step="any"></label>
-      <label><span>Toleranz Breitengrad ± (°)</span><input id="geo-lat-tolerance" type="number" min="0" max="90" step="any"></label>
-      <label><span>Toleranz Längengrad ± (°)</span><input id="geo-lon-tolerance" type="number" min="0" max="180" step="any"></label>
+      <div class="geo-config">
+        <div>
+          <label><span>Breitengrad (°)</span><input id="geo-lat" type="number" min="-90" max="90" step="any"></label>
+          <label><span>Längengrad (°)</span><input id="geo-lon" type="number" min="-180" max="180" step="any"></label>
+          <label><span>Toleranzradius (m)</span><input id="geo-radius" type="number" min="1" max="20000000" step="1" placeholder="1"></label>
+        </div>
+        <div id="geo-live" class="geo-live">
+          <p id="geo-current" role="status">Aktuelle Koordinaten: nicht verfügbar</p>
+          <p id="geo-current-distance" role="status">Entfernung zum eingegebenen Ziel: nicht verfügbar</p>
+          <button id="geo-use-current" type="button" disabled>Aktuelle Koordinaten übernehmen</button>
+        </div>
+      </div>
       <label><span>Interne Hosts (mit ; trennen)</span><input id="internal-hosts" type="text" maxlength="512"></label>
-      <p>Alle vier Standortwerte setzen oder leer lassen. Bei internen Hosts entfällt die Standortprüfung. Host-Header und Browser-GPS sind manipulierbar; den Zugriff zusätzlich absichern.</p>
+      <p>Breiten- und Längengrad zusammen setzen oder leer lassen. Ohne Radius gilt 1 m. Grün: bis 50 %, Gelb: über 50 % bis 100 %, Rot: außerhalb. Bei internen Hosts entfällt die Standortprüfung. Host-Header und Browser-GPS sind manipulierbar; den Zugriff zusätzlich absichern.</p>
       <button id="save-config" type="button" disabled>Startmodus und Konfiguration speichern</button>
       <p>Nach Neustart startet der gespeicherte Simulationsmodus automatisch. Real Live startet nur bei unveränderter freigegebener GPIO-Zuordnung und ausgeschalteten Relais. Die Vorschau schaltet keine echten Relais.</p>
       <p role="alert" style="color: #c00">Warnung: Bei gleichzeitig fehlgeschlagenem Schreiben und Löschen der GPIO-Freigabe kann nach Neustart eine alte Freigabe wirksam bleiben. Tasmotas eigene Relaissteuerung und das Einschaltverhalten werden hierdurch nicht gesperrt.</p>
@@ -146,6 +161,98 @@
     let lastSetup = 0;
     let setupData = null;
     let nextPollAt = 0;
+    let geoWatch = null;
+    let geoWatchEnabled = false;
+    let geoWatchGeneration = 0;
+    let currentLocation = null;
+    let geoMessage = 'nicht verfügbar';
+
+    function updateCurrentLocation(message = '') {
+      if (currentLocation && Date.now() - currentLocation.time >= 60000) {
+        currentLocation = null;
+        message = 'GPS-Position veraltet';
+      }
+      if (message) geoMessage = message;
+      $('geo-current').textContent = currentLocation
+        ? `Aktuelle Koordinaten: ${currentLocation.latitude}, ${currentLocation.longitude}`
+        : 'Aktuelle Koordinaten: ' + geoMessage;
+      $('geo-use-current').disabled = !currentLocation;
+      const lat = $('geo-lat').value;
+      const lon = $('geo-lon').value;
+      const radius = $('geo-radius').value === '' ? 1 : Number($('geo-radius').value);
+      if (!currentLocation || lat === '' || lon === '' || !$('geo-lat').validity.valid ||
+          !$('geo-lon').validity.valid || !$('geo-radius').validity.valid ||
+          !Number.isInteger(radius) || radius < 1 || radius > 20000000 ||
+          !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon)) ||
+          Math.abs(Number(lat)) > 90 || Math.abs(Number(lon)) > 180) {
+        $('geo-current-distance').textContent = 'Entfernung zum eingegebenen Ziel: nicht verfügbar';
+        $('geo-live').className = 'geo-live';
+        return;
+      }
+      const radians = Math.PI / 180;
+      const refLat = Math.round(Number(lat) * 1000000) / 1000000 * radians;
+      const refLon = Math.round(Number(lon) * 1000000) / 1000000 * radians;
+      const currentLat = Math.round(currentLocation.latitude * 1000000) / 1000000 * radians;
+      const currentLon = Math.round(currentLocation.longitude * 1000000) / 1000000 * radians;
+      const a = Math.sin((currentLat - refLat) / 2) ** 2 +
+        Math.cos(refLat) * Math.cos(currentLat) * Math.sin((currentLon - refLon) / 2) ** 2;
+      const distance = 2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
+      const state = distance > radius ? 'außerhalb' : distance > radius / 2 ? 'innerhalb, über 50 %' : 'innerhalb';
+      $('geo-current-distance').textContent = `Entfernung zum eingegebenen Ziel: ${distance.toFixed(1)} m – ${state}`;
+      $('geo-live').className = 'geo-live ' + (distance > radius ? 'geo-red' : distance > radius / 2 ? 'geo-yellow' : 'geo-green');
+    }
+
+    function syncLocationWatch() {
+      const preference = readPreference('tor_geo');
+      const enabled = preference === 'on' || (preference === 'default' && latest && latest.geo_default);
+      if (!!enabled === geoWatchEnabled) return;
+      geoWatchEnabled = !!enabled;
+      const generation = ++geoWatchGeneration;
+      if (!geoWatchEnabled) {
+        if (geoWatch !== null) navigator.geolocation.clearWatch(geoWatch);
+        geoWatch = null;
+        currentLocation = null;
+        updateCurrentLocation('Standort ausgeschaltet');
+        return;
+      }
+      if (!window.isSecureContext || !navigator.geolocation || !navigator.geolocation.watchPosition) {
+        updateCurrentLocation('HTTPS oder Standortfunktion nicht verfügbar');
+        return;
+      }
+      updateCurrentLocation('GPS-Position wird ermittelt');
+      try {
+        geoWatch = navigator.geolocation.watchPosition(position => {
+          if (!geoWatchEnabled || generation !== geoWatchGeneration) return;
+          const coords = position.coords;
+          if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude) ||
+              Math.abs(coords.latitude) > 90 || Math.abs(coords.longitude) > 180 ||
+              !Number.isFinite(position.timestamp)) {
+            currentLocation = null;
+            updateCurrentLocation('Ungültige GPS-Position');
+            return;
+          }
+          const time = Math.min(position.timestamp, Date.now());
+          if (currentLocation && time < currentLocation.time) return;
+          currentLocation = {latitude: coords.latitude, longitude: coords.longitude, time};
+          updateCurrentLocation();
+        }, error => {
+          if (!geoWatchEnabled || generation !== geoWatchGeneration) return;
+          currentLocation = null;
+          updateCurrentLocation('GPS-Aktualisierung fehlgeschlagen (' + error.message + ')');
+        }, {timeout: 10000, maximumAge: 0, enableHighAccuracy: true});
+      } catch (error) {
+        updateCurrentLocation('GPS-Überwachung fehlgeschlagen (' + error.message + ')');
+      }
+    }
+
+    for (const id of ['geo-lat', 'geo-lon', 'geo-radius']) $(id).addEventListener('input', () => updateCurrentLocation());
+    $('geo-use-current').addEventListener('click', () => {
+      updateCurrentLocation();
+      if (!currentLocation) return;
+      $('geo-lat').value = String(currentLocation.latitude);
+      $('geo-lon').value = String(currentLocation.longitude);
+      updateCurrentLocation();
+    });
 
     function displayHeaders(context) {
       const list = $('headers');
@@ -189,7 +296,10 @@
     $('audio-preference').value = readPreference('tor_audio');
     $('geo-preference').value = readPreference('tor_geo');
     $('audio-preference').addEventListener('change', event => savePreference('tor_audio', event.target));
-    $('geo-preference').addEventListener('change', event => savePreference('tor_geo', event.target));
+    $('geo-preference').addEventListener('change', event => {
+      savePreference('tor_geo', event.target);
+      syncLocationWatch();
+    });
 
     function display(data) {
       latest = data;
@@ -233,13 +343,16 @@
         $('mqtt-topic').value = data.mqtt_topic;
         mqttTopicAuto = data.mqtt_topic_auto;
         const policy = data.geo_policy;
-        for (const [id, key, textKey] of [['geo-lat','lat_e6','lat_text'], ['geo-lon','lon_e6','lon_text'], ['geo-lat-tolerance','lat_tolerance_e6','lat_tolerance_text'], ['geo-lon-tolerance','lon_tolerance_e6','lon_tolerance_text']]) {
+        for (const [id, key, textKey] of [['geo-lat','lat_e6','lat_text'], ['geo-lon','lon_e6','lon_text']]) {
           $(id).value = policy[textKey] ?? (policy[key] == null ? '' : String(policy[key] / 1000000));
         }
+        $('geo-radius').value = policy.radius_m;
         $('internal-hosts').value = policy.internal_hosts;
         configToken = data.config_token;
         configInitialized = true;
       }
+      syncLocationWatch();
+      updateCurrentLocation();
     }
 
     function unavailable(message) {
@@ -316,7 +429,8 @@
             throw new Error('Ungültiger Teilstatus');
           next = {...latest, ...data};
         } else {
-          if (!validStatus(data) || !Array.isArray(data.history) || !data.geo_policy || !data.inputs ||
+          if (!validStatus(data) || !Array.isArray(data.history) || !data.geo_policy ||
+              !Number.isInteger(data.geo_policy.radius_m) || data.geo_policy.radius_m < 1 || data.geo_policy.radius_m > 20000000 || !data.inputs ||
               !Number.isInteger(data.geo_interval_s) || data.geo_interval_s < 1 || data.geo_interval_s > 60)
             throw new Error('Ungültiger vollständiger Status');
           statusVersion = data.version;
@@ -408,7 +522,7 @@
         return;
       }
       const location = {};
-      for (const [id, key, textKey] of [['geo-lat','geo_lat_e6','geo_lat_text'], ['geo-lon','geo_lon_e6','geo_lon_text'], ['geo-lat-tolerance','geo_lat_tolerance_e6','geo_lat_tolerance_text'], ['geo-lon-tolerance','geo_lon_tolerance_e6','geo_lon_tolerance_text']]) {
+      for (const [id, key, textKey] of [['geo-lat','geo_lat_e6','geo_lat_text'], ['geo-lon','geo_lon_e6','geo_lon_text']]) {
         const input = $(id);
         if (!input.validity.valid) {
           $('notice').textContent = 'Ungültiger Standortwert: ' + input.id;
@@ -422,6 +536,13 @@
         location[key] = String(value);
         location[textKey] = input.value;
       }
+      if (!$('geo-radius').validity.valid ||
+          ($('geo-radius').value !== '' && (!/^\d+$/.test($('geo-radius').value) ||
+          Number($('geo-radius').value) < 1 || Number($('geo-radius').value) > 20000000))) {
+        $('notice').textContent = 'Der Standort-Radius muss eine ganze Zahl zwischen 1 und 20000000 m sein.';
+        return;
+      }
+      location.geo_radius_m = $('geo-radius').value;
       post('/tor159/config', {
         expected_mode: latest.mode,
         mode_token: latest.mode_token,
@@ -446,6 +567,7 @@
     refresh();
     setInterval(() => {
       const now = Date.now();
+      if (currentLocation && now - currentLocation.time >= 60000) updateCurrentLocation();
       if (statusPending && now - statusPending.started > 3500) {
         cancelStatus();
         unavailable('Statusanfrage überschritten');

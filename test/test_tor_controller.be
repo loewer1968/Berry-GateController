@@ -87,15 +87,15 @@ def test_geo_precision()
   assert(controller.decimal_e6("1e-3", 90, true) == nil)
   var policy = {
     "geo_lat_e6": "48123457", "geo_lon_e6": "-11987654",
-    "geo_lat_tolerance_e6": "1", "geo_lon_tolerance_e6": "1000",
+    "geo_radius_m": "25",
     "geo_lat_text": "48.123456789012", "geo_lon_text": "-11.987654321",
-    "geo_lat_tolerance_text": "0.0000005", "geo_lon_tolerance_text": "0.001000000000",
     "geo_lan_cidr": "192.0.2.0/24"
   }
   assert(controller.save_config("offline", "22", "22", "2200", "1000", true, true, "2", policy, nil, "15") == "")
   var restored = TorController()
   assert(restored.config["geo_lat_text"] == "48.123456789012")
   assert(restored.status()["geo_policy"]["lon_text"] == "-11.987654321")
+  assert(restored.status()["geo_policy"]["radius_m"] == 25)
   policy["geo_lat_e6"] = "48123456"
   assert(restored.save_config("offline", "22", "22", "2200", "1000", true, true, "2", policy, nil, "15") != "")
   policy["geo_lat_e6"] = "48123457"
@@ -113,6 +113,18 @@ def test_geo_precision()
   assert(json.load(webserver.body)["status"]["geo_policy"]["lat_text"] == "48.123456789012")
   webserver.args = {}
   webserver.body = ""
+  path.files.remove("/tor.conf")
+  var legacy = controller.defaults()
+  legacy.remove("geo_radius_m")
+  legacy["geo_lat_e6"] = 48000000
+  legacy["geo_lon_e6"] = 11000000
+  legacy["geo_lat_tolerance_e6"] = 1000
+  legacy["geo_lon_tolerance_e6"] = 2000
+  path.files["/tor.conf"] = json.dump(legacy)
+  var migrated = TorController()
+  assert(migrated.config_error == "" && migrated.config["geo_radius_m"] == 1)
+  assert(migrated.location_allowed("outside", "48000008", "11000000"))
+  assert(!migrated.location_allowed("outside", "48000010", "11000000"))
   path.files.remove("/tor.conf")
 end
 test_geo_precision()
@@ -391,11 +403,35 @@ tor.config["internal_hosts"] = "192.0.2.101;Tor.Local:8080"
 assert(tor.is_internal_host("tor.local:8080") && !tor.is_internal_host("tor.local") && !tor.is_internal_host("192.0.2.101.evil"))
 tor.config["geo_lat_e6"] = 48000000
 tor.config["geo_lon_e6"] = 11000000
-tor.config["geo_lat_tolerance_e6"] = 1000
-tor.config["geo_lon_tolerance_e6"] = 2000
-assert(tor.location_allowed("outside", "48001000", "10998000"))
-assert(!tor.location_allowed("outside", "48001001", "11000000"))
+tor.config["geo_radius_m"] = 100
+assert(tor.location_allowed("outside", "48000800", "11000000"))
+assert(!tor.location_allowed("outside", "48001000", "11000000"))
+tor.config["geo_radius_m"] = 1
+assert(tor.geo_sine(0.0) == 0.0)
+assert(tor.geo_sine(0.000000078480615) > 0.0000000784806)
+assert(tor.geo_sine(0.000000078480615) < 0.0000000784807)
+assert(tor.location_allowed("outside", "48000008", "11000000"))
+assert(!tor.location_allowed("outside", "48000009", "11000000"))
+assert(!tor.location_allowed("outside", "48000010", "11000000"))
 assert(!tor.location_allowed("outside", "48000000x", "11000000"))
+tor.config["geo_lat_e6"] = 0
+tor.config["geo_lon_e6"] = 179999999
+assert(tor.location_allowed("outside", "0", "-179999999"))
+tor.config["geo_lat_e6"] = 90000000
+tor.config["geo_lon_e6"] = 0
+assert(tor.location_allowed("outside", "90000000", "180000000"))
+tor.config["geo_lat_e6"] = 48000000
+tor.config["geo_lon_e6"] = -114192002
+tor.config["geo_radius_m"] = 19900000
+assert(tor.location_allowed("outside", "-48818419", "64853073"))
+tor.config["geo_lat_e6"] = -89999000
+tor.config["geo_lon_e6"] = -2508584
+tor.config["geo_radius_m"] = 20000000
+assert(!tor.location_allowed("outside", "89865027", "-58113237"))
+assert(tor.location_allowed("outside", "-89999000", "-2508584"))
+tor.config["geo_radius_m"] = 1
+tor.config["geo_lat_e6"] = 48000000
+tor.config["geo_lon_e6"] = 11000000
 webserver.headers = {"Host": "outside", "Authorization": "Bearer CN=Test"}
 tor.api_status()
 var context = json.load(webserver.body)["request_context"]
@@ -496,14 +532,23 @@ assert(webserver.status == 200 && config_api.core.tolerance_ms == 3000)
 webserver.args["config_token"] = config_api.config_token
 webserver.args["geo_lat_e6"] = "48000000"
 webserver.args["geo_lon_e6"] = "11000000"
-webserver.args["geo_lat_tolerance_e6"] = "1000"
-webserver.args["geo_lon_tolerance_e6"] = "2000"
 webserver.args["geo_lan_cidr"] = "192.0.2.0/24"
 webserver.args["internal_hosts"] = "192.0.2.101;tor.local"
+webserver.routes["/tor159/config2"]()
+assert(webserver.status == 409 && config_api.config["geo_radius_m"] == 1)
+webserver.args["geo_radius_m"] = "100"
 webserver.routes["/tor159/config2"]()
 assert(webserver.status == 200 && config_api.status()["geo_policy"]["lat_e6"] == 48000000 && config_api.config["internal_hosts"] == "192.0.2.101;tor.local")
 assert(json.load(path.files["/tor.conf"])["internal_hosts"] == "192.0.2.101;tor.local")
 webserver.args["config_token"] = config_api.config_token
+webserver.args["geo_radius_m"] = ""
+webserver.routes["/tor159/config2"]()
+assert(webserver.status == 200 && config_api.config["geo_radius_m"] == 1)
+webserver.args["config_token"] = config_api.config_token
+webserver.args["geo_radius_m"] = "0"
+webserver.routes["/tor159/config2"]()
+assert(webserver.status == 409 && config_api.config["geo_radius_m"] == 1)
+webserver.args["geo_radius_m"] = "100"
 webserver.args["internal_hosts"] = "host local"
 webserver.routes["/tor159/config2"]()
 assert(webserver.status == 409 && config_api.config["internal_hosts"] == "192.0.2.101;tor.local")

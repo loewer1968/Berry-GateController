@@ -1,5 +1,37 @@
 # Deployment über Tasmota-Manager MCP
 
+**Stand 09.12.2026, Slider-Layout:** Nur `src/web/index.html` wurde auf
+Gerät 101 übertragen; die vorherige Datei wurde gesichert. UFS-Rücklesen
+und HTTP-Ausgabe stimmten byteweise mit der lokalen Datei überein. Nach einem
+kurzen Verbindungstimeout vor dem Upload war das Gerät wieder erreichbar.
+Es gab keinen Neustart und keine Fahr- oder Relaisbefehle. Die Steuerung
+meldete `simulation_auto`, `IDLE`, Radius 10 m und drei Relais `OFF`.
+Darstellung und Bedienung über den tatsächlichen HTTPS-Proxy wurden nicht
+geprüft; Antrieb getrennt lassen.
+
+**Stand 09.12.2026, Meter-Radius deployt:** Nach Angabe des Nutzers sind die
+Neustarts geklärt; Einzelheiten wurden nicht mitgeteilt. Controller und beide
+Oberflächen wurden auf Gerät 101 übertragen und nach vollständigem ESP-Neustart
+byteweise rückgelesen. Die HTTP-Ausgabe beider Seiten stimmt mit den lokalen
+Dateien überein. Das Gerät meldete `simulation_auto`, `IDLE`, Radius 1 m und
+drei Relais `OFF`. Die direkte Radiusprüfung auf dem ESP akzeptierte den
+Mittelpunkt und ca. 0,89 m Abstand und lehnte ca. 1,11 m ab. Es wurden keine
+Fahr- oder Relaisbefehle ausgeführt. Bootdatei, Konfiguration, GPIO-Freigabe
+und Zugangsliste waren unmittelbar nach dem Deployment unverändert. Bei einer
+späteren Kontrolle war `tor.conf` verändert und das Gerät meldete 10 m Radius;
+die Änderung wurde nicht zurückgesetzt. GPS über HTTPS und Real Live wurden
+nicht geprüft; Antrieb getrennt lassen.
+
+**Stand 09.12.2026, erster Meter-Radius-Versuch abgebrochen:** Beim Gerätetest lieferte
+`math.sin` nahe null ungenaue Werte, sodass die Radiusprüfung falsche
+Ergebnisse zeigte. Die drei betroffenen Dateien wurden aus der Sicherung
+wiederhergestellt und nach ESP-Neustart byteweise geprüft. Die korrigierte
+Berechnung war damals nur lokal getestet. Während weiterer Testversuche stieg der
+Neustartzähler von 59 auf 63; `StatusSTK` meldete `DebugException`. Die
+Ursache war zu diesem Zeitpunkt nicht geklärt. Zuletzt meldete die Steuerung `simulation_auto`,
+`IDLE` und alle drei Relais `OFF`. Bootdatei, Konfiguration, GPIO-Freigabe
+und Zugangsliste stimmten mit der Sicherung überein.
+
 **Stand 09.12.2026, Timeout-Seite:** Nur `src/web/index.html` wurde auf
 Gerät 101 nach `/tor/index.html` übertragen; die vorherige Gerätedatei wurde
 vorher gesichert und mit dem UFS-Inhalt verglichen. Upload und HTTP-Ausgabe

@@ -45,7 +45,7 @@ test('mapping fault disables all real commands, including stop', () => {
   const script = html.match(/<script>([\s\S]*?)<\/script>/);
   const actions = ['open', 'close', 'stop'].map(action => ({
     dataset: {action}, addEventListener() {}, disabled: false,
-    style: {setProperty() {}}, setAttribute() {}
+    style: {setProperty() {}}, classList: {toggle() {}}, setAttribute() {}
   }));
   const elements = new Map();
   const document = {
@@ -77,9 +77,14 @@ function mainPage(stubCommand = true) {
   const documentListeners = {};
   function element(action) {
     const listeners = {};
+    const classes = new Set();
     return {
       dataset: action ? {action} : {}, disabled: false, textContent: '', className: '',
       style: {setProperty() {}}, setAttribute() {}, setPointerCapture() {}, replaceChildren() {}, append() {}, appendChild() {}, focus() {},
+      classList: {
+        toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
+        contains(name) { return classes.has(name); }
+      },
       contains(target) { return target === this; },
       getBoundingClientRect: () => ({width: 100}),
       addEventListener(name, callback) { listeners[name] = callback; },
@@ -111,7 +116,7 @@ function mainPage(stubCommand = true) {
   return {context, elements, actions, intervals, clearedIntervals, documentListeners, timeouts};
 }
 
-test('timeout watches GPS locally and uses the last loaded rectangular tolerance', () => {
+test('timeout watches GPS locally and uses the last loaded radius', () => {
   const {context, elements, documentListeners, timeouts} = mainPage(false);
   vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0', context);
   let success;
@@ -126,7 +131,7 @@ test('timeout watches GPS locally and uses the last loaded rectangular tolerance
   }};
   vm.runInContext(`
     geoEnabled = true;
-    lastGeoPolicy = {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000};
+    lastGeoPolicy = {lat_e6: 0, lon_e6: 0, radius_m: 158};
     latest = null;
   `, context);
   context.clock = 180000;
@@ -138,7 +143,7 @@ test('timeout watches GPS locally and uses the last loaded rectangular tolerance
   assert.match(elements.get('timeout-distance').textContent, /157 m.*innerhalb/);
   assert.equal(elements.get('timeout-screen').className, 'geo-inside');
   context.clock++;
-  success({coords: {latitude: 0.001001, longitude: 0}, timestamp: context.clock});
+  success({coords: {latitude: 0.002, longitude: 0}, timestamp: context.clock});
   assert.match(elements.get('timeout-distance').textContent, /außerhalb/);
   assert.equal(elements.get('timeout-screen').className, 'geo-outside');
   assert.equal(timeouts[0].cleared, true);
@@ -158,7 +163,7 @@ test('timeout watches GPS locally and uses the last loaded rectangular tolerance
 
 test('timeout does not request GPS when disabled or without a target', () => {
   for (const [enabled, policy, expected] of [
-    [false, {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1, lon_tolerance_e6: 1}, /ausgeschaltet/],
+    [false, {lat_e6: 0, lon_e6: 0, radius_m: 1}, /ausgeschaltet/],
     [true, null, /Ziel oder Toleranz nicht verfügbar/]
   ]) {
     const {context, elements, documentListeners} = mainPage(false);
@@ -271,11 +276,14 @@ test('sliding needs movement beyond the midpoint; cancellation and click do noth
   assert.deepEqual(Array.from(context.commands), []);
   button.fire('pointerdown', pointer);
   button.fire('pointermove', {...pointer, clientX: 50});
+  assert.equal(button.classList.contains('slider-ready'), false);
   button.fire('pointerup', pointer);
   assert.deepEqual(Array.from(context.commands), []);
   button.fire('pointerdown', pointer);
   button.fire('pointermove', {...pointer, clientX: 70});
+  assert.equal(button.classList.contains('slider-ready'), true);
   button.fire('pointercancel');
+  assert.equal(button.classList.contains('slider-ready'), false);
   button.fire('pointerup', pointer);
   assert.deepEqual(Array.from(context.commands), []);
   button.fire('pointerdown', pointer);
@@ -285,6 +293,76 @@ test('sliding needs movement beyond the midpoint; cancellation and click do noth
   button.fire('keydown', {key: 'End'});
   button.fire('keydown', {key: 'Enter'});
   assert.deepEqual(Array.from(context.commands), ['open', 'open']);
+});
+
+test('confirmed slider stays green through movement and clears on completion', async () => {
+  const {context, actions} = mainPage(false);
+  const button = actions[0];
+  const pointer = {isPrimary: true, pointerType: 'touch', pointerId: 1, clientX: 0};
+  let finishCommand;
+  context.fetch = () => new Promise(resolve => { finishCommand = resolve; });
+  vm.runInContext(`
+    syncPreferences = () => {};
+    renderHistory = () => {};
+    updateGeoDistance = () => {};
+    latest = {mode: 'simulation_auto', mode_token: 'm', config_token: 'c', state: 'IDLE'};
+    updateActionAvailability();
+    refresh = async () => display({mode: 'simulation_auto', mode_token: 'm', state: 'OPEN',
+      source: 'simulation', error: '', mapping_fault: false, history: [], countdown_s: 9});
+  `, context);
+  button.fire('pointerdown', pointer);
+  button.fire('pointermove', {...pointer, clientX: 70});
+  button.fire('pointerup', pointer);
+  button.fire('lostpointercapture');
+  assert.equal(button.disabled, true);
+  assert.equal(button.classList.contains('slider-ready'), true);
+  finishCommand({ok: true, json: async () => ({ok: true, message: 'OK'})});
+  await new Promise(setImmediate);
+  vm.runInContext('updateActionAvailability()', context);
+  assert.equal(button.classList.contains('slider-ready'), true);
+  vm.runInContext("display({...latest, state: 'DONE', countdown_s: 0})", context);
+  assert.equal(button.classList.contains('slider-ready'), false);
+});
+
+test('rejected slider command and unavailable status clear green feedback', async () => {
+  const {context, actions} = mainPage(false);
+  const button = actions[0];
+  const pointer = {isPrimary: true, pointerType: 'touch', pointerId: 1, clientX: 0};
+  context.fetch = async () => ({ok: false, json: async () => ({ok: false, message: 'Abgelehnt'})});
+  vm.runInContext('refresh = async () => {}', context);
+  button.fire('pointerdown', pointer);
+  button.fire('pointermove', {...pointer, clientX: 70});
+  button.fire('pointerup', pointer);
+  await new Promise(setImmediate);
+  assert.equal(button.classList.contains('slider-ready'), false);
+  vm.runInContext('updateActionAvailability()', context);
+  button.fire('pointerdown', pointer);
+  button.fire('pointermove', {...pointer, clientX: 70});
+  assert.equal(button.classList.contains('slider-ready'), true);
+  vm.runInContext("unavailable('offline')", context);
+  assert.equal(button.classList.contains('slider-ready'), false);
+});
+
+test('unchanged idle status clears feedback for a completed command', async () => {
+  const {context, actions} = mainPage(false);
+  const button = actions[0];
+  const pointer = {isPrimary: true, pointerType: 'touch', pointerId: 1, clientX: 0};
+  vm.runInContext(`
+    latest = {mode: 'simulation_auto', mode_token: 'm', config_token: 'c',
+      state: 'IDLE', source: 'simulation', error: '', mapping_fault: false};
+    statusVersion = 'v1';
+    updateActionAvailability();
+  `, context);
+  context.fetch = async (url, options) => {
+    if (options && options.method === 'POST') return {ok: true, json: async () => ({ok: true})};
+    const nonce = new URL(url, 'https://example.test').searchParams.get('nonce');
+    return {ok: true, json: async () => ({unchanged: true, version: 'v1', nonce})};
+  };
+  button.fire('pointerdown', pointer);
+  button.fire('pointermove', {...pointer, clientX: 70});
+  button.fire('pointerup', pointer);
+  await new Promise(setImmediate);
+  assert.equal(button.classList.contains('slider-ready'), false);
 });
 
 test('countdown stops only while motion is actionable', () => {
@@ -346,7 +424,7 @@ test('drive uses the last GPS fix without waiting for a pending refresh', async 
   vm.runInContext(`
     refresh = async () => {};
     latest = {mode: 'real_live', state: 'IDLE', mapping_fault: false, geo_interval_s: 15,
-      geo_policy: {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000}};
+      geo_policy: {lat_e6: 0, lon_e6: 0, radius_m: 158}};
     geoEnabled = true; requestContextAvailable = true;
     locationFix = {latitude: 0, longitude: 0, time: Date.now()};
     updateActionAvailability();
@@ -361,22 +439,36 @@ test('drive uses the last GPS fix without waiting for a pending refresh', async 
   assert.equal(requests.length, 1);
 });
 
-test('distance is measured to the point while color follows the tolerance rectangle', () => {
+test('distance is measured to the point and color follows the radius', () => {
   const {context, elements} = mainPage();
   vm.runInContext(`
     geoEnabled = true;
-    latest.geo_policy = {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000};
+    latest.geo_policy = {lat_e6: 0, lon_e6: 0, radius_m: 158};
     locationFix = {latitude: 0.001, longitude: 0.001, time: Date.now()};
     updateGeoDistance();
   `, context);
   assert.match(elements.get('geo-distance').textContent, /157 m.*innerhalb/);
   assert.equal(elements.get('geo-distance').className, 'geo-inside');
-  vm.runInContext('locationFix.latitude = 0.001001; requestContextAvailable = true; hostBypass = true; updateGeoDistance()', context);
+  vm.runInContext('locationFix.latitude = 0.002; requestContextAvailable = true; hostBypass = true; updateGeoDistance()', context);
   assert.match(elements.get('geo-distance').textContent, /außerhalb.*umgangen/);
   assert.equal(elements.get('geo-distance').className, 'geo-outside');
   vm.runInContext('locationFix.time = Date.now() - 60001; updateGeoDistance()', context);
   assert.equal(elements.get('geo-distance').textContent, 'Entfernung: nicht verfügbar');
   assert.equal(elements.get('geo-distance').className, '');
+});
+
+test('a status without a meter radius cannot enable GPS-protected actions', () => {
+  const {context, actions} = mainPage();
+  vm.runInContext(`
+    geoEnabled = true; requestContextAvailable = true;
+    latest = {mode: 'real_live', state: 'IDLE', mapping_fault: false,
+      geo_policy: {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000}};
+    locationFix = {latitude: 0, longitude: 0, time: Date.now()};
+    updateActionAvailability();
+  `, context);
+  assert.equal(actions[0].disabled, true);
+  assert.equal(actions[1].disabled, true);
+  assert.equal(actions[2].disabled, false);
 });
 
 test('GPS reload respects the interval, pending request, motion and manual retry', () => {
@@ -389,7 +481,7 @@ test('GPS reload respects the interval, pending request, motion and manual retry
   vm.runInContext(`
     cancelStatus(); nextPollAt = Infinity;
     geoEnabled = true; latest.state = 'IDLE'; latest.geo_interval_s = 15;
-    latest.geo_policy = {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000};
+    latest.geo_policy = {lat_e6: 0, lon_e6: 0, radius_m: 158};
   `, context);
   const tick = () => {
     vm.runInContext('lastStatus = Date.now()', context);
@@ -429,7 +521,7 @@ test('a failed GPS update retains a valid fix for at most 60 seconds', async () 
   vm.runInContext(`
     refresh = async () => {};
     latest = {mode: 'real_live', state: 'IDLE', mapping_fault: false, geo_interval_s: 15,
-      geo_policy: {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000}};
+      geo_policy: {lat_e6: 0, lon_e6: 0, radius_m: 158}};
     geoEnabled = true; requestContextAvailable = true;
     locationFix = {latitude: 0, longitude: 0, time: Date.now()};
     requestLocation(); updateActionAvailability();
@@ -452,7 +544,7 @@ test('GPS reload button is hidden for an in-range fix and shown outside toleranc
   const {context, elements} = mainPage();
   vm.runInContext(`
     latest.state = 'IDLE'; geoEnabled = true;
-    latest.geo_policy = {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000};
+    latest.geo_policy = {lat_e6: 0, lon_e6: 0, radius_m: 158};
     locationFix = {latitude: 0, longitude: 0, time: Date.now()};
     updateActionAvailability();
   `, context);

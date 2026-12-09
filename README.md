@@ -16,6 +16,17 @@ inklusive Simulation, Countdown, Sensoranzeige und MQTT Discovery.
 Real Live nicht verwenden. Verdrahtung, Sicherheitskreis, Neustartverhalten,
 Browser- und MQTT-Integration sind nicht ausreichend geprüft.
 
+**Auf Gerät 101 deployt:** Die Standortfreigabe verwendet einen
+kreisförmigen Radius in Metern statt des bisherigen Rechtecks. Bestehende
+Konfigurationen ohne Radius erhalten 1 m; die bisherigen Grad-Toleranzen
+werden nicht mehr zur Freigabe verwendet. Controller und beide Webseiten
+wurden zusammen aktualisiert. Das kann bestehende Standortfreigaben ändern;
+Real Live nicht verwenden.
+Bei Fließkommazahlen einfacher Genauigkeit, wie lokal simuliert, können
+unmittelbar an der Radiusgrenze Controller und Browser unterschiedlich
+entscheiden. Hinzu kommen GPS-Messfehler und die Rundung auf Mikrograd.
+Die Standortprüfung ist daher kein präziser oder sicherer physischer Schutz.
+
 ## Projektstruktur
 
 - `src/be/`: Berry-Module und Bootloader.
@@ -68,9 +79,13 @@ hinzuzufügen. Das Log belegt nicht, dass die Anfrage über NPM kam; die
 Netzabschottung ist zwingend. Bestehende `Bearer CN=...`-Einträge bleiben
 unverändert nutzbar.
 
-Die lokale Torseite verwendet Schieberegler: Erst nach Bewegung über die
+Die Torseite verwendet Schieberegler: Erst nach Bewegung über die
 Hälfte und Loslassen wird ein Befehl gesendet. Mit Tastatur den Regler über
-die Hälfte stellen und mit Enter oder Leertaste bestätigen. Während einer
+die Hälfte stellen und mit Enter oder Leertaste bestätigen. Ab der Schwelle
+ist der Regler grün; nach Bestätigung bleibt er bei einer Fahrt bis zu deren
+Abschluss grün. Bei Fehler oder fehlendem Status erlischt die Anzeige. Die
+Regler stehen direkt über der Fußzeile; bei wenig Platz ist der obere
+Statusbereich separat scrollbar. Während einer
 Fahrt sendet das rote Countdown-Feld durch Anklicken einen STOPP. Es zeigt
 den Stopp-Hinweis über den drei Spalten Status, Restzeit und Position; wenn bereits
 ein anderer Befehl läuft, wird STOPP vorgemerkt und danach gesendet. Bei
@@ -79,8 +94,13 @@ fehlendem Status bleibt Software-STOPP gesperrt; er ersetzt keinen Not-Halt.
 Das Schieben verhindert nur versehentliche Bedienung dieser Oberfläche;
 direkte API- und Tasmota-Befehle werden dadurch nicht verhindert.
 Der Seitenhintergrund signalisiert AUF grün und ZU blau. Die GEO-Entfernung
-ist die Distanz zum Referenzpunkt; ihre Farbe folgt dem unveränderten
-rechteckigen Toleranzbereich, nicht einem Radius.
+ist die Distanz zum Referenzpunkt; ihre Farbe folgt dem Toleranzradius.
+Auf der Simulations- und Konfigurationsseite zeigt ein GPS-Watch die aktuelle
+Position und die Entfernung zum eingegebenen Ziel. Die Farbe wechselt bei
+über 50 % des Radius von Grün zu Gelb und außerhalb des Radius zu Rot.
+Die aktuellen Koordinaten werden nur per Button in die Eingabefelder
+übernommen; gespeichert werden sie erst mit der Konfiguration. Die
+Browser-Standorteinstellung und Standortfreigabe gelten weiterhin.
 
 **Seit 08.12.2026 auf Gerät 101 deployt:** Die Torseite fragt den Status im
 Ruhezustand alle fünf Sekunden und während einer Fahrt jede Sekunde ab.
@@ -92,8 +112,7 @@ einschließlich der Vorschau fragt separat ab.
 Das Aktualisierungssymbol neben dem Tonschalter fordert den Status sofort an,
 ohne die Seite neu zu laden.
 
-**Seit 09.12.2026 auf Gerät 101 deployt:** Nach drei Minuten ohne Bedienung
-pausiert die Torseite einschließlich ihrer
+Nach drei Minuten ohne Bedienung pausiert die Torseite einschließlich ihrer
 Vorschau: Statusabfragen und Bedienung werden gestoppt. Der ganzseitige
 Hinweis fordert zum Neuladen auf, beispielsweise durch Herunterziehen oder den
 angezeigten Button. Der Timeout-Zähler rechts in der Fußzeile zeigt die
@@ -101,7 +120,7 @@ verbleibende Zeit und pausiert die Seite beim Anklicken sofort. Falls GPS
 aktiviert und ein Ziel bekannt ist, verfolgt
 der Browser die Position mit `watchPosition` und zeigt oben die Entfernung
 zum zuletzt geladenen Ziel. Grün bedeutet innerhalb, Rot außerhalb des
-rechteckigen Toleranzbereichs. Ohne gültige aktuelle Position oder
+Toleranzradius. Ohne gültige aktuelle Position oder
 Toleranzdaten bleibt der Hintergrund neutral. Die gespeicherte Toleranz kann
 veraltet sein; der Browser fragt im Timeout keinen neuen Status vom Gerät ab.
 Die Torsteuerung selbst wird dadurch nicht angehalten; ein bereits gesendeter
