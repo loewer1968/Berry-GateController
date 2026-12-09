@@ -1,5 +1,15 @@
 # Deployment über Tasmota-Manager MCP
 
+**Stand 09.12.2026, Timeout-Seite:** Nur `src/web/index.html` wurde auf
+Gerät 101 nach `/tor/index.html` übertragen; die vorherige Gerätedatei wurde
+vorher gesichert und mit dem UFS-Inhalt verglichen. Upload und HTTP-Ausgabe
+wurden byteweise überprüft. Der Manager konnte sein lokales Quellverzeichnis
+nicht lesen; für den Upload wurde daher der lokale Tasmota-Client verwendet.
+Es gab keinen Neustart und keine Tor- oder Relaisbefehle. Anschließend meldete
+die Steuerung `real_live`, `IDLE`, ohne Mapping-Fehler. GPS-Watch und
+Pull-to-Refresh über den tatsächlichen HTTPS-Proxy wurden nicht getestet.
+Antrieb physisch getrennt lassen; Real Live ist nicht freigegeben.
+
 **Stand 08.12.2026, GPS-Aktualisierung:** Controller und beide Webseiten
 wurden auf Gerät 101 übertragen und byteweise rückgelesen. Der Controller
 wurde im Wartungsmodus auf dem Gerät kompiliert; der ursprüngliche

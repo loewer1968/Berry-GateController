@@ -13,8 +13,9 @@ test('location display preserves browser coordinates on GPS reload', () => {
   const elements = new Map();
   const document = {
     cookie: '',
+    addEventListener() {},
     getElementById(id) {
-      if (!elements.has(id)) elements.set(id, { textContent: '', addEventListener() {} });
+      if (!elements.has(id)) elements.set(id, { textContent: '', addEventListener() {}, setAttribute() {} });
       return elements.get(id);
     },
     querySelectorAll: () => []
@@ -49,8 +50,9 @@ test('mapping fault disables all real commands, including stop', () => {
   const elements = new Map();
   const document = {
     cookie: '',
+    addEventListener() {},
     getElementById(id) {
-      if (!elements.has(id)) elements.set(id, {textContent: '', addEventListener() {}});
+      if (!elements.has(id)) elements.set(id, {textContent: '', addEventListener() {}, setAttribute() {}});
       return elements.get(id);
     },
     querySelectorAll: () => actions
@@ -70,11 +72,15 @@ function mainPage(stubCommand = true) {
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const elements = new Map();
   const intervals = [];
+  const clearedIntervals = [];
+  const timeouts = [];
+  const documentListeners = {};
   function element(action) {
     const listeners = {};
     return {
       dataset: action ? {action} : {}, disabled: false, textContent: '', className: '',
-      style: {setProperty() {}}, setAttribute() {}, setPointerCapture() {}, replaceChildren() {}, append() {}, appendChild() {},
+      style: {setProperty() {}}, setAttribute() {}, setPointerCapture() {}, replaceChildren() {}, append() {}, appendChild() {}, focus() {},
+      contains(target) { return target === this; },
       getBoundingClientRect: () => ({width: 100}),
       addEventListener(name, callback) { listeners[name] = callback; },
       fire(name, event = {}) { listeners[name]({preventDefault() {}, ...event}); }
@@ -83,6 +89,7 @@ function mainPage(stubCommand = true) {
   const actions = ['open', 'close', 'stop'].map(element);
   const document = {
     cookie: '', body: {classList: {toggle() {}, remove() {}}},
+    addEventListener(name, callback) { documentListeners[name] = callback; },
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, element());
       return elements.get(id);
@@ -91,14 +98,169 @@ function mainPage(stubCommand = true) {
     querySelectorAll: () => actions
   };
   const context = vm.createContext({
-    document, window: {}, navigator: {}, location: {search: '', protocol: 'https:'},
-    URLSearchParams, AbortController, setInterval(fn, ms) { intervals.push({fn, ms}); }, fetch: () => new Promise(() => {}), commands: []
+    document, window: {scrollTo() {}}, navigator: {}, location: {search: '', protocol: 'https:'},
+    URLSearchParams, AbortController, setInterval(fn, ms) { intervals.push({fn, ms}); return intervals.length; },
+    clearInterval(id) { clearedIntervals.push(id); },
+    setTimeout(fn, ms) { timeouts.push({fn, ms, cleared: false}); return timeouts.length; },
+    clearTimeout(id) { timeouts[id - 1].cleared = true; },
+    fetch: () => new Promise(() => {}), commands: []
   });
   vm.runInContext(script, context);
   vm.runInContext("latest = {mode: 'simulation_auto', state: 'OPEN'}; updateActionAvailability()", context);
   if (stubCommand) vm.runInContext("command = action => commands.push(action)", context);
-  return {context, elements, actions, intervals};
+  return {context, elements, actions, intervals, clearedIntervals, documentListeners, timeouts};
 }
+
+test('timeout watches GPS locally and uses the last loaded rectangular tolerance', () => {
+  const {context, elements, documentListeners, timeouts} = mainPage(false);
+  vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0', context);
+  let success;
+  let failure;
+  let watchOptions;
+  let fetches = 0;
+  context.fetch = () => { fetches++; return new Promise(() => {}); };
+  context.window.isSecureContext = true;
+  context.navigator.geolocation = {watchPosition(onSuccess, onFailure, options) {
+    success = onSuccess; failure = onFailure; watchOptions = options;
+    return 17;
+  }};
+  vm.runInContext(`
+    geoEnabled = true;
+    lastGeoPolicy = {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1000, lon_tolerance_e6: 1000};
+    latest = null;
+  `, context);
+  context.clock = 180000;
+  documentListeners.visibilitychange();
+  assert.equal(watchOptions.maximumAge, 0);
+  assert.equal(watchOptions.enableHighAccuracy, true);
+  assert.match(elements.get('timeout-distance').textContent, /wird ermittelt/);
+  success({coords: {latitude: 0.001, longitude: 0.001}, timestamp: context.clock});
+  assert.match(elements.get('timeout-distance').textContent, /157 m.*innerhalb/);
+  assert.equal(elements.get('timeout-screen').className, 'geo-inside');
+  context.clock++;
+  success({coords: {latitude: 0.001001, longitude: 0}, timestamp: context.clock});
+  assert.match(elements.get('timeout-distance').textContent, /außerhalb/);
+  assert.equal(elements.get('timeout-screen').className, 'geo-outside');
+  assert.equal(timeouts[0].cleared, true);
+  success({coords: {latitude: 0, longitude: 0}, timestamp: context.clock - 1});
+  assert.equal(elements.get('timeout-screen').className, 'geo-outside');
+  failure({message: 'Keine Berechtigung'});
+  assert.match(elements.get('timeout-distance').textContent, /Keine Berechtigung/);
+  assert.equal(elements.get('timeout-screen').className, '');
+  success({coords: {latitude: 0, longitude: 0}, timestamp: context.clock});
+  assert.equal(elements.get('timeout-screen').className, 'geo-inside');
+  context.clock += 60000;
+  timeouts.at(-1).fn();
+  assert.match(elements.get('timeout-distance').textContent, /veraltet/);
+  assert.equal(elements.get('timeout-screen').className, '');
+  assert.equal(fetches, 0);
+});
+
+test('timeout does not request GPS when disabled or without a target', () => {
+  for (const [enabled, policy, expected] of [
+    [false, {lat_e6: 0, lon_e6: 0, lat_tolerance_e6: 1, lon_tolerance_e6: 1}, /ausgeschaltet/],
+    [true, null, /Ziel oder Toleranz nicht verfügbar/]
+  ]) {
+    const {context, elements, documentListeners} = mainPage(false);
+    vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0', context);
+    context.window.isSecureContext = true;
+    context.navigator.geolocation = {watchPosition() { assert.fail('GPS watch should not start'); }};
+    context.enabled = enabled;
+    context.policy = policy;
+    vm.runInContext('geoEnabled = enabled; latest.geo_policy = policy', context);
+    context.clock = 180000;
+    documentListeners.visibilitychange();
+    assert.match(elements.get('timeout-distance').textContent, expected);
+    assert.equal(elements.get('timeout-screen').className, '');
+  }
+});
+
+test('inactivity pauses polling after three minutes and activity resets the deadline', () => {
+  const {context, elements, actions, intervals, clearedIntervals, documentListeners} = mainPage(false);
+  vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0; statusPending.started = 0', context);
+  const pendingSignal = vm.runInContext('statusPending.controller.signal', context);
+  context.clock = 179999;
+  documentListeners.pointerdown({target: actions[0]});
+  context.clock = 359998;
+  intervals[0].fn();
+  assert.equal(vm.runInContext('timedOut', context), false);
+  assert.equal(pendingSignal.aborted, true); // The normal status-request deadline elapsed.
+  context.clock = 359999;
+  intervals[0].fn();
+  assert.equal(elements.get('timeout-screen').hidden, false);
+  assert.deepEqual(clearedIntervals, [1]);
+  assert.ok(actions.every(button => button.disabled));
+  assert.equal(elements.get('countdown').disabled, true);
+  assert.equal(vm.runInContext('statusPending', context), null);
+});
+
+test('timeout counter counts down, resets on activity and can pause the page immediately', () => {
+  const {context, elements, actions, intervals, clearedIntervals, documentListeners} = mainPage(false);
+  vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0; nextPollAt = Infinity', context);
+  const pendingSignal = vm.runInContext('statusPending.controller.signal', context);
+  const counter = elements.get('timeout-counter');
+  context.clock = 61000;
+  vm.runInContext('lastStatus = clock; statusPending.started = clock', context);
+  intervals[0].fn();
+  assert.equal(counter.textContent, 'Timeout: 01:59');
+  documentListeners.pointerdown({target: actions[0]});
+  assert.equal(counter.textContent, 'Timeout: 03:00');
+  context.clock += 179999;
+  vm.runInContext('lastStatus = clock; statusPending.started = clock', context);
+  intervals[0].fn();
+  assert.equal(counter.textContent, 'Timeout: 00:01');
+  assert.equal(pendingSignal.aborted, false);
+  counter.fire('click');
+  assert.equal(elements.get('timeout-screen').hidden, false);
+  assert.ok(actions.every(button => button.disabled));
+  assert.deepEqual(clearedIntervals, [1]);
+  assert.equal(pendingSignal.aborted, true);
+});
+
+test('a late interaction or GPS result cannot revive an expired page', () => {
+  const {context, elements, actions, documentListeners} = mainPage(false);
+  vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0', context);
+  let gpsSuccess;
+  context.window.isSecureContext = true;
+  context.navigator.geolocation = {getCurrentPosition(success) { gpsSuccess = success; }};
+  vm.runInContext("geoEnabled = true; latest.state = 'IDLE'; requestLocation(true)", context);
+  const signal = vm.runInContext('statusPending.controller.signal', context);
+  context.clock = 180000;
+  let prevented = false;
+  let stopped = false;
+  documentListeners.pointerdown({
+    target: actions[0],
+    preventDefault() { prevented = true; },
+    stopImmediatePropagation() { stopped = true; }
+  });
+  assert.equal(elements.get('timeout-screen').hidden, false);
+  assert.equal(signal.aborted, true);
+  assert.ok(prevented && stopped);
+  gpsSuccess({coords: {latitude: 48, longitude: 11}, timestamp: 180000});
+  assert.notEqual(elements.get('geo')?.textContent, 'Geo: 48, 11');
+  vm.runInContext('refresh(true); command("open")', context);
+  assert.equal(vm.runInContext('statusPending', context), null);
+});
+
+test('a command finishing after timeout does not refresh or send a queued stop', async () => {
+  const {context, elements, documentListeners} = mainPage(false);
+  vm.runInContext('Date.now = () => clock; clock = 0; lastActivity = 0', context);
+  let finishCommand;
+  const requests = [];
+  context.fetch = (url, options) => {
+    requests.push(url);
+    return new Promise(resolve => { finishCommand = resolve; });
+  };
+  const command = vm.runInContext('command("open")', context);
+  elements.get('countdown').fire('click');
+  context.clock = 180000;
+  documentListeners.visibilitychange();
+  finishCommand({ok: true, json: async () => ({ok: true, message: 'accepted'})});
+  await command;
+  assert.deepEqual(requests, ['/tor159/action']);
+  assert.notEqual(elements.get('notice')?.textContent, 'accepted');
+  assert.equal(elements.get('timeout-screen').hidden, false);
+});
 
 test('sliding needs movement beyond the midpoint; cancellation and click do nothing', () => {
   const {context, actions} = mainPage();

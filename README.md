@@ -92,6 +92,22 @@ einschließlich der Vorschau fragt separat ab.
 Das Aktualisierungssymbol neben dem Tonschalter fordert den Status sofort an,
 ohne die Seite neu zu laden.
 
+**Seit 09.12.2026 auf Gerät 101 deployt:** Nach drei Minuten ohne Bedienung
+pausiert die Torseite einschließlich ihrer
+Vorschau: Statusabfragen und Bedienung werden gestoppt. Der ganzseitige
+Hinweis fordert zum Neuladen auf, beispielsweise durch Herunterziehen oder den
+angezeigten Button. Der Timeout-Zähler rechts in der Fußzeile zeigt die
+verbleibende Zeit und pausiert die Seite beim Anklicken sofort. Falls GPS
+aktiviert und ein Ziel bekannt ist, verfolgt
+der Browser die Position mit `watchPosition` und zeigt oben die Entfernung
+zum zuletzt geladenen Ziel. Grün bedeutet innerhalb, Rot außerhalb des
+rechteckigen Toleranzbereichs. Ohne gültige aktuelle Position oder
+Toleranzdaten bleibt der Hintergrund neutral. Die gespeicherte Toleranz kann
+veraltet sein; der Browser fragt im Timeout keinen neuen Status vom Gerät ab.
+Die Torsteuerung selbst wird dadurch nicht angehalten; ein bereits gesendeter
+Befehl kann weiterlaufen. Ein vorgemerkter Software-Stopp wird nach dem
+Timeout nicht mehr gesendet.
+
 Die Statusabfragen überlappen nicht regulär; vor einem Befehl wird eine
 laufende Statusabfrage abgebrochen. Bei Zeitüberschreitung oder einer nicht
 zur Anfrage passenden Antwort werden die Bedienelemente gesperrt. Die

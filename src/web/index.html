@@ -36,6 +36,8 @@
     .countdown.closed { background: #0756a0; }
     .countdown strong { font-size: 1.6rem; }
     footer { font-size: .7rem; margin-top: .5rem; overflow-wrap: anywhere; }
+    .footer-summary { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+    #timeout-counter { flex: none; white-space: nowrap; padding: .4rem; }
     .geo-inside { color: #18813a; font-weight: bold; }
     .geo-outside { color: #c21d1d; font-weight: bold; }
     .notice { margin: .2rem 0; }
@@ -43,6 +45,13 @@
     .history li { display: grid; grid-template-columns: 4.25rem 1fr; gap: .3rem; }
     main p, #safety-label { margin: .35rem 0; }
     #safety-label { font-weight: bold; }
+    #timeout-screen { position: fixed; inset: 0; z-index: 10; display: grid; place-content: center; gap: 1rem; padding: 1.5rem; text-align: center; background: #183c52; color: white; }
+    #timeout-screen[hidden] { display: none; }
+    #timeout-screen.geo-inside { background: #176f35; color: white; }
+    #timeout-screen.geo-outside { background: #a00000; color: white; }
+    #timeout-screen p { margin: 0; }
+    #timeout-distance { position: absolute; top: max(1rem, env(safe-area-inset-top)); left: 1rem; right: 1rem; font-size: 1.1rem; font-weight: bold; }
+    #timeout-arrow { font-size: 7rem; line-height: 1; }
   </style>
 </head>
 <body>
@@ -66,7 +75,20 @@
   </main>
   <p id="safety-label" role="status">Status wird geladen...</p>
   <button id="get-location" type="button" hidden>GPS reload</button>
-  <footer><span id="request-host">Host: nicht verfügbar</span> · <span id="request-identity">Authorization: nicht verfügbar</span> · <span id="geo">Geo: nicht verfügbar</span> · <span id="geo-distance">Entfernung: nicht verfügbar</span></footer>
+  <footer>
+    <div class="footer-summary"><span id="geo-distance">Entfernung: nicht verfügbar</span><button id="timeout-counter" type="button" title="Sofort pausieren" aria-label="Timeout: 03:00 – jetzt pausieren">Timeout: 03:00</button></div>
+    <div id="request-host">Host: nicht verfügbar</div>
+    <div id="request-identity">Client: nicht verfügbar</div>
+    <div id="geo">Geo: nicht verfügbar</div>
+  </footer>
+  <section id="timeout-screen" hidden role="alertdialog" aria-modal="true" aria-labelledby="timeout-title" aria-describedby="timeout-message">
+    <p id="timeout-distance" role="status" aria-live="polite">Entfernung: nicht verfügbar</p>
+    <p id="timeout-arrow" aria-hidden="true">↓</p>
+    <h2 id="timeout-title">Seite pausiert</h2>
+    <p id="timeout-message">Bitte aktualisieren Sie diese Seite, z. B. durch Herunterziehen.</p>
+    <p>Geo-Toleranz zuletzt geladen; sie kann veraltet sein.</p>
+    <button id="reload-page" type="button">Seite aktualisieren</button>
+  </section>
   <script>
     const $ = id => document.getElementById(id);
     const preview = new URLSearchParams(location.search).get('preview') === '1';
@@ -93,38 +115,163 @@
     let hostBypass = false;
     let requestContextAvailable = false;
     let locationFix = null;
+    let lastGeoPolicy = null;
+    let timeoutGeoPolicy = null;
+    let timeoutGeoExpiry = null;
     let activeDrag = null;
+    const inactivityMs = 3 * 60 * 1000;
+    let lastActivity = Date.now();
+    let timedOut = false;
+    let pollTimer;
+
+    function updateTimeoutCounter(now = Date.now()) {
+      const seconds = Math.max(0, Math.ceil((inactivityMs - (now - lastActivity)) / 1000));
+      const time = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+      const label = 'Timeout: ' + time;
+      if ($('timeout-counter').textContent !== label) {
+        $('timeout-counter').textContent = label;
+        $('timeout-counter').setAttribute('aria-label', label + ' – jetzt pausieren');
+      }
+    }
+
+    function enterTimeout() {
+      if (timedOut) return;
+      timedOut = true;
+      clearInterval(pollTimer);
+      cancelStatus();
+      geoRequest++;
+      stopTone();
+      for (const button of actions) {
+        button.disabled = true;
+        resetSlider(button);
+      }
+      $('countdown').disabled = true;
+      document.body.classList.remove('opening', 'closing');
+      $('timeout-screen').hidden = false;
+      window.scrollTo(0, 0);
+      $('reload-page').focus();
+      startTimeoutGeo();
+    }
+
+    function checkTimeout() {
+      if (!timedOut && Date.now() - lastActivity >= inactivityMs) enterTimeout();
+      return timedOut;
+    }
+
+    for (const eventName of ['pointerdown', 'keydown', 'click', 'wheel', 'touchstart', 'touchmove']) {
+      document.addEventListener(eventName, event => {
+        if (checkTimeout()) {
+          if (!$('timeout-screen').contains(event.target)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+          return;
+        }
+        lastActivity = Date.now();
+        updateTimeoutCounter(lastActivity);
+      }, true);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (checkTimeout() && timeoutGeoExpiry !== null) updateTimeoutGeo();
+      else if (!timedOut) updateTimeoutCounter();
+    });
+    $('reload-page').addEventListener('click', () => location.reload());
+    $('timeout-counter').addEventListener('click', enterTimeout);
+    updateTimeoutCounter();
 
     function freshLocation() {
       return geoEnabled && locationFix && Date.now() - locationFix.time <= 60000 &&
         Number.isFinite(locationFix.latitude) && Number.isFinite(locationFix.longitude);
     }
 
+    function validGeoPolicy(policy) {
+      return !!(policy && [policy.lat_e6, policy.lon_e6, policy.lat_tolerance_e6, policy.lon_tolerance_e6].every(Number.isSafeInteger) &&
+        Math.abs(policy.lat_e6) <= 90000000 && Math.abs(policy.lon_e6) <= 180000000 &&
+        policy.lat_tolerance_e6 >= 0 && policy.lon_tolerance_e6 >= 0);
+    }
+
+    function insideGeoPolicy(policy, fix) {
+      return Math.abs(Math.round(fix.latitude * 1000000) - policy.lat_e6) <= policy.lat_tolerance_e6 &&
+        Math.abs(Math.round(fix.longitude * 1000000) - policy.lon_e6) <= policy.lon_tolerance_e6;
+    }
+
     function locationInsidePolicy() {
       const policy = latest && latest.geo_policy;
-      return !!(freshLocation() && policy &&
-        [policy.lat_e6, policy.lon_e6, policy.lat_tolerance_e6, policy.lon_tolerance_e6].every(Number.isSafeInteger) &&
-        Math.abs(Math.round(locationFix.latitude * 1000000) - policy.lat_e6) <= policy.lat_tolerance_e6 &&
-        Math.abs(Math.round(locationFix.longitude * 1000000) - policy.lon_e6) <= policy.lon_tolerance_e6);
+      return !!(freshLocation() && validGeoPolicy(policy) && insideGeoPolicy(policy, locationFix));
+    }
+
+    function distanceMetres(policy, fix) {
+      const rad = Math.PI / 180;
+      const lat = fix.latitude * rad;
+      const targetLat = policy.lat_text == null ? NaN : Number(policy.lat_text);
+      const targetLon = policy.lon_text == null ? NaN : Number(policy.lon_text);
+      const refLat = (Number.isFinite(targetLat) && Math.abs(targetLat) <= 90 ? targetLat : policy.lat_e6 / 1000000) * rad;
+      const dLat = refLat - lat;
+      const dLon = ((Number.isFinite(targetLon) && Math.abs(targetLon) <= 180 ? targetLon : policy.lon_e6 / 1000000) - fix.longitude) * rad;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat) * Math.cos(refLat) * Math.sin(dLon / 2) ** 2;
+      return Math.round(2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a)))));
+    }
+
+    let timeoutGeoFix = null;
+    function timeoutGeoUnavailable(message) {
+      timeoutGeoFix = null;
+      if (timeoutGeoExpiry !== null) clearTimeout(timeoutGeoExpiry);
+      timeoutGeoExpiry = null;
+      $('timeout-screen').className = '';
+      $('timeout-distance').textContent = 'Entfernung: ' + message;
+    }
+
+    function updateTimeoutGeo() {
+      if (!timeoutGeoFix || Date.now() - timeoutGeoFix.time >= 60000) {
+        timeoutGeoUnavailable('GPS-Position veraltet');
+        return;
+      }
+      const inside = insideGeoPolicy(timeoutGeoPolicy, timeoutGeoFix);
+      $('timeout-screen').className = inside ? 'geo-inside' : 'geo-outside';
+      $('timeout-distance').textContent = `Entfernung zum Ziel: ${distanceMetres(timeoutGeoPolicy, timeoutGeoFix)} m – ` +
+        (inside ? 'innerhalb' : 'außerhalb') + ' der Toleranz';
+    }
+
+    function startTimeoutGeo() {
+      timeoutGeoPolicy = validGeoPolicy(latest && latest.geo_policy) ? latest.geo_policy : lastGeoPolicy;
+      if (!geoEnabled) return timeoutGeoUnavailable(geoEnabled === false ? 'GPS ausgeschaltet' : 'GPS-Einstellung nicht verfügbar');
+      if (!validGeoPolicy(timeoutGeoPolicy)) return timeoutGeoUnavailable('Ziel oder Toleranz nicht verfügbar');
+      if (!window.isSecureContext || !navigator.geolocation || !navigator.geolocation.watchPosition)
+        return timeoutGeoUnavailable('HTTPS oder Standortfunktion nicht verfügbar');
+      timeoutGeoUnavailable('GPS-Position wird ermittelt');
+      try {
+        navigator.geolocation.watchPosition(position => {
+          const coords = position.coords;
+          if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude) ||
+              Math.abs(coords.latitude) > 90 || Math.abs(coords.longitude) > 180 ||
+              !Number.isFinite(position.timestamp)) {
+            timeoutGeoUnavailable('Ungültige GPS-Position');
+            return;
+          }
+          const time = Math.min(position.timestamp, Date.now());
+          if (timeoutGeoFix && time < timeoutGeoFix.time) return;
+          timeoutGeoFix = {latitude: coords.latitude, longitude: coords.longitude, time};
+          if (timeoutGeoExpiry !== null) clearTimeout(timeoutGeoExpiry);
+          updateTimeoutGeo();
+          if (timeoutGeoFix) timeoutGeoExpiry = setTimeout(updateTimeoutGeo, Math.max(0, 60000 - (Date.now() - time)));
+        }, error => {
+          timeoutGeoUnavailable('GPS-Aktualisierung fehlgeschlagen (' + error.message + ')');
+        }, {timeout: 10000, maximumAge: 0, enableHighAccuracy: true});
+      } catch (error) {
+        timeoutGeoUnavailable('GPS-Überwachung fehlgeschlagen (' + error.message + ')');
+      }
     }
 
     function updateGeoDistance() {
       const field = $('geo-distance');
       const policy = latest && latest.geo_policy;
-      const valid = policy && freshLocation() &&
-        [policy.lat_e6, policy.lon_e6, policy.lat_tolerance_e6, policy.lon_tolerance_e6].every(Number.isSafeInteger);
+      const valid = validGeoPolicy(policy) && freshLocation();
       if (!valid) {
         field.textContent = 'Entfernung: nicht verfügbar';
         field.className = '';
         return;
       }
-      const rad = Math.PI / 180;
-      const lat = locationFix.latitude * rad;
-      const refLat = (policy.lat_text == null ? policy.lat_e6 / 1000000 : Number(policy.lat_text)) * rad;
-      const dLat = refLat - lat;
-      const dLon = ((policy.lon_text == null ? policy.lon_e6 / 1000000 : Number(policy.lon_text)) - locationFix.longitude) * rad;
-      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat) * Math.cos(refLat) * Math.sin(dLon / 2) ** 2;
-      const metres = Math.round(2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a)))));
+      const metres = distanceMetres(policy, locationFix);
       const inside = locationInsidePolicy();
       field.textContent = `Entfernung: ${metres} m – ${inside ? 'innerhalb' : 'außerhalb'} der Toleranz` +
         (requestContextAvailable && hostBypass ? ' (Standortprüfung umgangen)' : '');
@@ -215,17 +362,19 @@
         if (!AudioContext) throw new Error('Web Audio wird nicht unterstützt');
         if (!audio) {
           audio = new AudioContext();
-          audio.onstatechange = updateAudioButton;
+          audio.onstatechange = () => { if (!checkTimeout()) updateAudioButton(); };
         }
         if (audio.state === 'running') {
           updateAudioButton();
         } else {
           updateAudioButton();
           audio.resume().then(() => {
-            updateAudioButton();
+            if (!checkTimeout()) updateAudioButton();
           }).catch(error => {
-            if (audioEnabled) $('notice').textContent = 'Ton nicht verfügbar: ' + error.message;
-            updateAudioButton();
+            if (!checkTimeout()) {
+              if (audioEnabled) $('notice').textContent = 'Ton nicht verfügbar: ' + error.message;
+              updateAudioButton();
+            }
           });
         }
       } catch (error) {
@@ -257,7 +406,7 @@
     }
 
     function requestLocation(manual = false) {
-      if (!geoEnabled || geoPollPending || !latest || busy || ['OPEN', 'CLOSE'].includes(latest.state)) return;
+      if (checkTimeout() || !geoEnabled || geoPollPending || !latest || busy || ['OPEN', 'CLOSE'].includes(latest.state)) return;
       if (!manual && lastGeoAttempt !== null && Date.now() - lastGeoAttempt < latest.geo_interval_s * 1000) return;
       lastGeoAttempt = Date.now();
       const request = ++geoRequest;
@@ -272,7 +421,7 @@
       navigator.geolocation.getCurrentPosition(
         position => {
           geoPollPending = false;
-          if (geoEnabled && request === geoRequest) {
+          if (!checkTimeout() && geoEnabled && request === geoRequest) {
             try {
               recordLocation(position);
             } catch (error) {
@@ -284,7 +433,7 @@
         },
         error => {
           geoPollPending = false;
-          if (geoEnabled && request === geoRequest) {
+          if (!checkTimeout() && geoEnabled && request === geoRequest) {
             geoError = true;
             $('geo').textContent = 'Geo: Aktualisierung fehlgeschlagen (' + error.message + ')';
             updateGeoDistance();
@@ -353,6 +502,7 @@
     function display(data) {
       const previous = latest;
       latest = data;
+      if (validGeoPolicy(data.geo_policy)) lastGeoPolicy = {...data.geo_policy};
       lastStatus = Date.now();
       syncPreferences(data);
       renderHistory(data);
@@ -361,7 +511,7 @@
       hostBypass = requestContextAvailable && context.host_bypass;
       updateGeoDistance();
       $('request-host').textContent = 'Host: ' + (context && context.host ? context.host : 'nicht verfügbar');
-      $('request-identity').textContent = 'Authorization: ' + (context && context.authorization ? context.authorization : 'nicht verfügbar');
+      $('request-identity').textContent = 'Client: ' + (context && context.authorization ? context.authorization : 'nicht verfügbar');
       const label = {
         offline: 'Offline – Torbefehle gesperrt.',
         simulation_manual: 'Simulation – keine echte Torbewegung; Torbefehle gesperrt.',
@@ -416,7 +566,7 @@
       hostBypass = false;
       requestContextAvailable = false;
       $('request-host').textContent = 'Host: nicht verfügbar';
-      $('request-identity').textContent = 'Authorization: nicht verfügbar';
+      $('request-identity').textContent = 'Client: nicht verfügbar';
       stopTone();
       for (const button of actions) button.disabled = true;
       for (const button of actions) resetSlider(button);
@@ -450,6 +600,7 @@
     }
 
     async function refresh(force = false) {
+      if (checkTimeout()) return;
       if (force) cancelStatus();
       if (statusPending) return;
       const requestId = ++statusRequest;
@@ -461,7 +612,7 @@
         const response = await fetch('/tor159/status.json?' + query, {cache: 'no-store', signal: controller.signal});
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const data = await response.json();
-        if (requestId !== statusRequest) return;
+        if (checkTimeout() || requestId !== statusRequest) return;
         if (data.nonce !== nonce || typeof data.version !== 'string' || !data.version)
           throw new Error('Ungültige oder zwischengespeicherte Statusantwort');
         if (data.unchanged === true) {
@@ -482,7 +633,7 @@
           display(data);
         }
       } catch (error) {
-        if (requestId !== statusRequest) return;
+        if (checkTimeout() || requestId !== statusRequest) return;
         unavailable(error.message);
       } finally {
         if (statusPending && statusPending.requestId === requestId) {
@@ -493,7 +644,7 @@
     }
 
     async function command(action) {
-      if (!latest || busy || (preview && latest.mode !== 'simulation_auto')) return;
+      if (checkTimeout() || !latest || busy || (preview && latest.mode !== 'simulation_auto')) return;
       cancelStatus();
       if (action === 'stop') stopTone();
       busy = true;
@@ -517,19 +668,23 @@
           body: new URLSearchParams(fields)
         });
         const result = await response.json();
+        if (checkTimeout()) return;
         if (!response.ok || !result.ok) throw new Error(result.message || 'Anfrage fehlgeschlagen');
         $('notice').textContent = result.message;
       } catch (error) {
-        $('notice').textContent = 'Fehler: ' + error.message;
+        if (!checkTimeout()) $('notice').textContent = 'Fehler: ' + error.message;
       } finally {
         busy = false;
-        $('refresh-status').disabled = false;
         pendingAction = '';
-        if (stopQueued) {
+        if (checkTimeout()) {
+          stopQueued = false;
+        } else if (stopQueued) {
+          $('refresh-status').disabled = false;
           stopQueued = false;
           if (latest) await command('stop');
           else $('notice').textContent = 'Stopp nicht gesendet: Status nicht verfügbar';
         } else {
+          $('refresh-status').disabled = false;
           await refresh(true);
         }
       }
@@ -597,8 +752,10 @@
     $('refresh-status').addEventListener('click', () => {
       if (!busy) refresh(true);
     });
-    setInterval(() => {
+    pollTimer = setInterval(() => {
+      if (checkTimeout()) return;
       const now = Date.now();
+      updateTimeoutCounter(now);
       if (statusPending && now - statusPending.started > 3500) {
         cancelStatus();
         unavailable('Statusanfrage überschritten');
